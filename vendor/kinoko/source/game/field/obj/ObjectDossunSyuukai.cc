@@ -76,6 +76,7 @@ void ObjectDossunSyuukai::calcRotating() {
                 }
 
                 m_cycleTimer = m_fullDuration;
+                cueDriverLook(3000.f,100,60,transform().base(2)*5000.f);
                 m_state = State::Stomping;
             }
         }

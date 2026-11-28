@@ -1,3 +1,4 @@
+#include <mkw/audio_output.hpp>
 #include <mkw/menu_movie_audio.hpp>
 #include <mkw/asset_loader.hpp>
 #include <mkw/sound_system.hpp>
@@ -71,6 +72,7 @@ void MenuMovieAudio::initialize(){
  // One-time DSP component load, done at boot rather than on a page change.
  if(dspState)return;
  const Result result=ndspInit();dspState=R_SUCCEEDED(result)?1:-1;
+ if(dspState>0)ndspSetMasterVol(AudioOutputGain);
 #ifndef MKW_RELEASE
  // A failed DSP bootstrap disables all audio. Keep its result available in
  // release test builds, without logging audio streams or writing per frame.

@@ -28,6 +28,11 @@ class ObjectDirector : EGG::Disposer {
 public:
     void init();
     void calc();
+    void addDriverLook(const ObjectBase::DriverLookCue& cue) { m_driverLooks.push_back(cue); }
+    [[nodiscard]] std::span<const ObjectBase::DriverLookCue> driverLooks() const { return m_driverLooks; }
+
+    [[nodiscard]] u32 sceneFrame() const { return m_sceneFrame; }
+    [[nodiscard]] u32 driverLookGeneration() const { return m_driverLookGeneration; }
     void addObject(ObjectCollidable *obj);
     void addObjectNoImpl(ObjectBase *obj);
     void addManagedObject(ObjectCollidable *obj);
@@ -135,6 +140,10 @@ private:
     static constexpr size_t MAX_MANAGED_OBJECTS = 400; ///< Maximum number of managed objects
 
     static ObjectDirector *s_instance;
+    inline static u32 s_driverLookGeneration=0;
+    u32 m_driverLookGeneration=0;
+    std::vector<ObjectBase::DriverLookCue> m_driverLooks;
+    u32 m_sceneFrame = 0;
 };
 
 } // namespace Field

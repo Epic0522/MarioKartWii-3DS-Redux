@@ -95,7 +95,61 @@ public:
 };
 struct IndexRange {uint32_t first=0,count=0;};
 struct VisibilityBlock {Bounds bounds;IndexRange indices;};
-struct SubmeshVisibility {Bounds bounds;std::vector<VisibilityBlock> blocks;};
+struct VisibilityNode {
+ Bounds bounds;
+ uint32_t first=0,count=0,next=0;
+};
+struct SubmeshVisibility {
+ Bounds bounds;
+ std::vector<VisibilityBlock> blocks;
+ std::vector<VisibilityNode> hierarchy;
+};
+// Immutable spatial runs already have Morton order. Preserve that order in
+// a balanced hierarchy so queries can skip distant regions as a unit.
+inline void buildVisibilityHierarchy(SubmeshVisibility& mesh){
+ mesh.hierarchy.clear();
+ if(mesh.blocks.size()<16)return;
+ mesh.hierarchy.reserve(mesh.blocks.size());
+ const auto build=[&](auto&& self,unsigned first,unsigned count)->void{
+  const unsigned index=mesh.hierarchy.size();
+  mesh.hierarchy.push_back({{},first,count,0});
+  Bounds bounds=mesh.blocks[first].bounds;
+  if(count>4){
+   const unsigned half=count/2;
+   self(self,first,half);
+   const unsigned right=mesh.hierarchy.size();
+   self(self,first+half,count-half);
+   bounds=mesh.hierarchy[index+1].bounds;
+   bounds.include(mesh.hierarchy[right].bounds.minimum);
+   bounds.include(mesh.hierarchy[right].bounds.maximum);
+   mesh.hierarchy[index].count=0;
+  }else for(unsigned i=first+1;i<first+count;++i){
+   bounds.include(mesh.blocks[i].bounds.minimum);
+   bounds.include(mesh.blocks[i].bounds.maximum);
+  }
+  // Parent rejection must conservatively cover child rounding slack too.
+  const float pad=1.e-4f*(std::fabs(bounds.minimum.x)+std::fabs(bounds.minimum.y)+std::fabs(bounds.minimum.z)+
+                         std::fabs(bounds.maximum.x)+std::fabs(bounds.maximum.y)+std::fabs(bounds.maximum.z)+1.f);
+  bounds.minimum=bounds.minimum-Vec3{pad,pad,pad};
+  bounds.maximum=bounds.maximum+Vec3{pad,pad,pad};
+  auto& node=mesh.hierarchy[index];node.bounds=bounds;node.next=mesh.hierarchy.size();
+ };
+ build(build,0,unsigned(mesh.blocks.size()));
+}
+template<class Intersects,class Visit>
+void visitVisibilityBlocks(const SubmeshVisibility& mesh,Intersects intersects,Visit visit){
+ if(mesh.hierarchy.empty()){
+  for(const auto& block:mesh.blocks)if(intersects(block.bounds))visit(block);
+  return;
+ }
+ for(unsigned at=0;at<mesh.hierarchy.size();){
+  const auto& node=mesh.hierarchy[at];
+  if(!intersects(node.bounds)){at=node.next;continue;}
+  for(unsigned i=node.first;i<node.first+node.count;++i)
+   if(intersects(mesh.blocks[i].bounds))visit(mesh.blocks[i]);
+  ++at;
+ }
+}
 // Static index order is preserved, including transparent triangles and decals.
 // Only contiguous invisible runs may be omitted; no asset reduction/reordering.
 template<class Vertex> SubmeshVisibility buildVisibility(const Vertex* vertices,const uint16_t* indices,uint32_t first,uint32_t count,unsigned blockTriangles=128){
@@ -111,10 +165,32 @@ template<class Vertex> SubmeshVisibility buildVisibility(const Vertex* vertices,
  }
  return out;
 }
+// Preserve authored triangle order when packing a large static scene draw.
+// Spatial bounds select candidates, then source offsets restore transparent
+// and coplanar ordering before any GPU-visible indices are emitted.
+template<class Vertices>
+void collectVisibleTriangles(const Vertices& vertices,const uint16_t* spatial,const uint32_t* authored,
+        const SubmeshVisibility& fine,const ClipFrustum& frustum,std::vector<uint32_t>& result){
+ result.clear();
+ const auto intersects=[&](const Bounds& bounds){return frustum.intersects(bounds);};
+ visitVisibilityBlocks(fine,intersects,[&](const VisibilityBlock& block){
+  const unsigned mask=frustum.remainingPlanes(block.bounds);
+  for(unsigned at=block.indices.first;at<block.indices.first+block.indices.count;at+=3){
+   if(mask){
+    const auto first=vertices[spatial[at]].position;
+    Bounds bounds{first,first};
+    bounds.include(vertices[spatial[at+1]].position);bounds.include(vertices[spatial[at+2]].position);
+    if(!frustum.intersects(bounds,mask))continue;
+   }
+   result.push_back(authored[at/3]);
+  }
+ });
+ std::sort(result.begin(),result.end());
+}
 // Shadow-only immutable index copy. Spatially adjacent triangles share bounds
 // and draw runs even when the authored material strip visits distant regions.
 // Never change the source order used by visible colour/transparent geometry.
-template<class Vertex> void spatialShadowIndices(const Vertex* vertices,const uint16_t* source,uint16_t* dest,uint32_t first,uint32_t count){
+template<class Vertex> void spatialShadowIndices(const Vertex* vertices,const uint16_t* source,uint16_t* dest,uint32_t first,uint32_t count,uint32_t* originalOrder=nullptr){
  struct Triangle {uint32_t key,at;};
  std::vector<Triangle> triangles;triangles.reserve(count/3);
  if(!count)return;
@@ -129,7 +205,11 @@ template<class Vertex> void spatialShadowIndices(const Vertex* vertices,const ui
   triangles.push_back({key,i});
  }
  std::sort(triangles.begin(),triangles.end(),[](const auto& a,const auto& b){return a.key<b.key||(a.key==b.key&&a.at<b.at);});
- unsigned at=first;for(const auto& t:triangles)for(unsigned k=0;k<3;++k)dest[at++]=source[t.at+k];
+ unsigned at=first;
+ for(const auto& t:triangles){
+  if(originalOrder)originalOrder[at/3]=t.at;
+  for(unsigned k=0;k<3;++k)dest[at++]=source[t.at+k];
+ }
 }
 struct VisibleRanges {
  // Bound extra draw overhead. Merging a gap only submits extra invisible

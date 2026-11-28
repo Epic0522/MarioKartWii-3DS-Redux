@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <memory>
 #include <mkw/math.hpp>
+#include <mkw/renderer.hpp>
 #include <mkw/race_hud_layout.hpp>
 namespace mkw {
 class Renderer;
@@ -35,13 +36,15 @@ public:
     // Source presentation recurrences advance at 60 Hz, independent of rendering.
     // started: the race frame counter runs (countdown onward); HUD counters slide in.
     void stepWorld(const RaceItems&,Vec3 cameraBackward,bool started=true);
-    void drawWorld(Renderer&,const RaceItems&,Vec3 viewer,unsigned tick);
+    void drawWorld(Renderer&,const RaceItems&,Vec3 viewer,unsigned tick,bool playerDynamicShadow=false);
+    bool bulletCaster(unsigned player,Renderer::ShadowCaster& caster,bool staticVolume=false)const;
     // finishFrame: frames since the player finished (FINISH animation), or -1.
     // exitSlide: the race-end CtrlRaceBase hide slide 0..1, or -1.
     void drawOverlay(Renderer&,const RaceItems&,unsigned stage,unsigned timer,unsigned rank,unsigned lap,bool finished,unsigned tick,int finishFrame=-1,float exitSlide=-1.f,bool lookBack=false);
     bool chaseWarningAudio(float& pan,float& rate)const;
     bool notificationWarning(bool& lit)const;
     bool notificationCloudLit()const;
+    bool cloudPosition(unsigned player,Vec3& position)const;
     bool speedometer=false; // SELECT toggles it during a race
 private:
     struct Impl;std::unique_ptr<Impl> impl_;

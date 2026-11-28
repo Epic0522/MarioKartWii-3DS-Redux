@@ -87,8 +87,8 @@
       "bytes": 401
     },
     "mkw/driver_look_data.hpp": {
-      "sha256": "6085feae82b35c35d3002daf3ba02664ed11888dcce0c02fa74a7f00b3daf86f",
-      "bytes": 17437
+      "sha256": "790155abb4275325345c8bc4d1637087d2abe8cd79252a32c5c4f642591af84f",
+      "bytes": 23186
     },
     "mkw/garage.hpp": {
       "sha256": "471db12bb6e2c02d690698878713916b55df420ef8cbf9e2fbf586bfdb07d5b4",
@@ -265,6 +265,10 @@
     "mkw/mii_voice.hpp": {
       "sha256": "b68e4af149baeb7482f297aefd3dd8c341ee7750eaf11efa66c3d2abda2fa3c1",
       "bytes": 2045
+    },
+    "mkw/driver_limb_data.hpp": {
+      "sha256": "865e39e9fc60ba056027069e4c0fdb52c0a5007463a5bcde6b6dda8820809cc2",
+      "bytes": 56488
     }
   }
 }

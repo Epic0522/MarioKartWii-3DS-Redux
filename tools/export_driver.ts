@@ -8,6 +8,7 @@ import AnimationController from '../vendor/noclip/src/AnimationController.js';
 import * as GX from '../vendor/noclip/src/gx/gx_enum.js';
 import {mat4,mat3,vec3} from 'gl-matrix';
 import {attachments} from './driver_attachments.js';
+import {driverLimbMetadata} from './driver_limbs.js';
 const data=fs.readFileSync(process.argv[2]);
 const archive=parse(new ArrayBufferSlice(data.buffer,data.byteOffset,data.byteLength));
 const poseMetadata=readPoseMetadata(data);
@@ -109,9 +110,12 @@ function lookSubtree(root:typeof lookHead){
  return matrices;
 }
 const lookMatrices=lookSubtree(lookHead);
-const lookBody=lookHead?['skl_root','spin'].map(name=>model.nodes.find(n=>n.name===name)):[];
+const driverSkeleton=requestedModel==='model'&&model.nodes.some(n=>n.name==='skl_root')&&model.nodes.some(n=>n.name==='spin');
+const lookBody=driverSkeleton?['skl_root','spin'].map(name=>model.nodes.find(n=>n.name===name)):[];
 if(lookHead&&lookBody.some(n=>!n))throw new Error('Missing body look joint');
 const lookBodyMatrices=lookBody.map(lookSubtree);
+const limbs=driverSkeleton?driverLimbMetadata(model,palette):null;
+if(palette.length>128)throw new Error('Driver palette exceeds 3DS runtime limit');
 // Peach's independent hair clips contain a whole neutral skeleton. Only their
 // p_hair local transforms belong in the secondary layer; replacing their whole
 // world palette would also replace the selected steering/trick/head pose.
@@ -129,7 +133,7 @@ const effectRoot=facialUV?model.nodes.find(n=>n.name==='skl_root'):undefined;
 if(lookHead&&!effectRoot)throw new Error('Head tracking requires the driver root');
 const rootSlot=effectRoot?palette.indexOf(effectRoot.mtxId):-1;
 const rootTracks:Buffer[]=[];
-chunks.push(Buffer.from('DSKM'));u32(lookHead?8:braidSlots.length?6:effectRoot?5:facialUV?4:hasHair?3:2,vertices.length,palette.length,archive.chr0.length,shapeRanges.length,archive.pat0.length);
+chunks.push(Buffer.from('DSKM'));u32(limbs?9:lookHead?8:braidSlots.length?6:effectRoot?5:facialUV?4:hasHair?3:2,vertices.length,palette.length,archive.chr0.length,shapeRanges.length,archive.pat0.length);
 if(effectRoot)u32(rootSlot<0?0xffffffff:rootSlot);
 for(const v of vertices){const b=Buffer.alloc(28);for(let i=0;i<6;i++)b.writeFloatLE(v[i],i*4);b.writeUInt32LE(v[6],24);chunks.push(b);}
 for(const r of shapeRanges)u32(r[0],r[1]);
@@ -215,14 +219,43 @@ if(facialUV){
 }
 if(effectRoot&&rootSlot<0){chunks.push(Buffer.from('ROOT'));u32(archive.chr0.length);for(const b of rootTracks)chunks.push(b);}
 if(braidSlots.length){if(braidSlots.length!==6||!effectRoot)throw new Error('Unsupported physical braid skeleton');chunks.push(Buffer.from('BRAD'));u32(braidHead,...braidSlots);}
-if(lookHead){
+if(lookHead||limbs){
  const slots=palette.map((id,i)=>lookMatrices.has(id)?i:-1).filter(i=>i>=0);
- chunks.push(Buffer.from('LOOK'));u32(palette.indexOf(lookHead.mtxId),slots.length,...slots);
+ chunks.push(Buffer.from('LOOK'));u32(lookHead?palette.indexOf(lookHead.mtxId):0xffffffff,slots.length,...slots);
  chunks.push(Buffer.from('BODY'));
  lookBody.forEach((node,n)=>{
   const bodySlots=palette.map((id,i)=>lookBodyMatrices[n].has(id)?i:-1).filter(i=>i>=0);
   u32(palette.indexOf(node!.mtxId),bodySlots.length,...bodySlots);
  });
+}
+if(limbs){
+ chunks.push(Buffer.from('LIMB'));u32(...limbs.joints,limbs.nodes.length,limbs.envelopes.length);
+ for(const node of limbs.nodes)u32(node.slot,node.owner);
+ for(const envelope of limbs.envelopes){
+  u32(envelope.slot,envelope.weights.length);
+  for(const source of envelope.weights){
+   u32(source.slot);
+   const values=[source.weight,...matrixValues(source.inverse)];
+   const bytes=Buffer.alloc(values.length*4);
+   values.forEach((value,i)=>{if(!Number.isFinite(value))throw new Error('Nonfinite driver envelope');bytes.writeFloatLE(value,i*4);});chunks.push(bytes);
+  }
+ }
+ // USA807ba618..807ba880 captures the last sjump_st pose for the
+ // signed knee plane. The terminal CHR0 sample is outside DSKM's regular
+ // [0,duration) playback samples, so retain it explicitly.
+ const kneeClip=archive.chr0.find(c=>c.name==='sjump_st')??archive.chr0.find(c=>c.name==='drive');
+ if(!kneeClip)throw new Error('Missing driver knee reference animation');
+ const evaluator=new PoseEvaluator(poseMetadata,model,kneeClip,controller);
+ controller.setTimeInFrames(kneeClip.name==='sjump_st'?kneeClip.duration:15);
+ const reference=evaluator.calculate();
+ const planes=Buffer.alloc(8);
+ ['leg_l2','leg_r2'].forEach((name,i)=>{
+  const node=model.nodes.find(n=>n.name===name);
+  const x=node?reference[node.mtxId][12]:0;
+  if(!Number.isFinite(x))throw new Error('Nonfinite knee reference');
+  planes.writeFloatLE(x,i*4);
+ });
+ chunks.push(Buffer.from('LEND'),planes);
 }
 fs.writeFileSync(process.argv[3],Buffer.concat(chunks));
 console.log(JSON.stringify({vertices:vertices.length,palette:palette.length,scalingRule:poseMetadata.models.get(model.name)!.rule,secondaryHair:hasHair?{nodes:hairNodes.map(n=>n!.name),clips:hairClips.map(c=>c.name),policy:'wait replaces local hair transforms; driving multiplies primary local hair by inverse secondary frame-zero local and current secondary local. Authored poses and durations; native layer policy, not recovered Wii blending.'}:null,clips:archive.chr0.map(a=>({name:a.name,duration:a.duration,loop:a.loopMode})),shapeRanges,pat0:archive.pat0.map(a=>a.name),vis0:archive.vis0.map(a=>a.name),clr0:archive.clr0.map(a=>a.name)}));

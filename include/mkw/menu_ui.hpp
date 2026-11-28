@@ -21,10 +21,13 @@ inline constexpr std::array<UiMainMenuControl,7> UiMainMenuControls{{
  {0,-135.f,68.8f},{1,86.4f,68.8f},{1,135.f,68.8f},{1,183.6f,68.8f},
  {2,-172.8f,-93.2f},{2,-97.2f,-93.2f},{3,135.f,-93.2f}
 }};
-struct UiInput {bool up=false,down=false,left=false,right=false,accept=false,back=false,start=false,switchType=false;};
+struct UiInput {bool up=false,down=false,left=false,right=false,accept=false,back=false,start=false,switchType=false; int touchSlot=-1,touchOption=-1;};
 inline constexpr unsigned UiBattleWinCounts[]={2,3,4,5,8,10}; // original808a6d58
 inline constexpr unsigned UiVsRaceCounts[]={2,3,4,5,8,10,12,16,32};
+inline constexpr unsigned LicenseSettingsRows=6;
+inline constexpr float licenseSettingsRowDelay(unsigned row){return 1.f+row;}
 struct UiSelection {
+ bool skipMainMenu=false;
  unsigned driver=0,vehicle=0,course=0;bool automatic=false;
  unsigned miiWeight=1,miiCharacter=30;bool miiSelected=false;
  UiMode mode=UiMode::GrandPrix;UiEngineClass engineClass=UiEngineClass::CC150;
@@ -74,7 +77,7 @@ public:
  unsigned titleLicense=~0u; // transient card shown when returning from license browsing
  unsigned titleArtwork=0,lastTitleArtwork=~0u;
  std::uint32_t titleRandom=0x731f29a5u;
- std::array<bool,4> licenseOccupied{};std::array<std::array<std::uint32_t,32>,4> licenseCups{};bool saveFailed=false;int eraseLicenseRequest=-1;
+ std::array<bool,4> licenseOccupied{},licenseSkipMainMenu{};std::array<std::array<std::uint32_t,32>,4> licenseCups{};bool saveFailed=false;int eraseLicenseRequest=-1;
  std::array<std::array<std::uint16_t,10>,4> licenseNames{};
  std::array<LicenseUnlockFlags,4> licenseUnlocks{};
  const LicenseUnlockFlags& unlocks()const{return licenseUnlocks[std::min(selection.license,3u)];}
@@ -90,8 +93,10 @@ public:
  bool engineUnlocked(unsigned cc)const{return cc<3||(cc==3&&licenseCompleted(unlocks(),52));}
  bool mixedTypesUnlocked(unsigned cc)const{return cc>=2||(cc<2&&licenseCompleted(unlocks(),30+cc));}
  int editLicenseRequest=-1;
- unsigned auxiliaryReturnCursor=0;UiPage rulesReturn=UiPage::VSMode;
+ unsigned auxiliaryReturnCursor=0;UiPage rulesReturn=UiPage::VSMode,licenseSettingsReturn=UiPage::MainMenu;
  UiSelection rulesEntry{};
+ unsigned previousRaceCount=0,raceCountSlideStart=0;
+ bool raceCountSlideLeft=false;
  std::array<unsigned,32> vsCourseDeck{};unsigned vsCourseIndex=0;
  std::array<unsigned,10> battleStageDeck{};unsigned battleStageIndex=0;
  void prepareBattleStages();void nextBattleStage();
@@ -103,7 +108,7 @@ public:
  void prepareVsCourses();
  void nextVsCourse();
  // The corner control is an independent PushButton, outside the main grid.
- unsigned auxiliarySlot()const{return page==UiPage::MainMenu?7:(page==UiPage::Drift||page==UiPage::VSMode||page==UiPage::BattleMode)?2:~0u;}
+ unsigned auxiliarySlot()const{return page==UiPage::MainMenu&&!selection.skipMainMenu?7:(page==UiPage::Drift||page==UiPage::VSMode||page==UiPage::BattleMode)?2:~0u;}
  // Results is the retail VS end-of-race menu (VSRaceEnd): Next Race / Quit
  // Game, or only Next after the final race of a VS set (IsFinalRace).
  // Dad requested Restart in every playable mode; retain TT's extra
@@ -150,9 +155,11 @@ public:
 // uses the latter, never the animated bounds, so slide/focus tracks cannot
 // move neighbouring controls. Modal underlays retain their own page tags.
 enum class UiMenuRole : uint8_t {Content,Background,Header,Footer,Title,Description,Back,Choice,Auxiliary,Name,Statistics,Preview,PreviewLabel,Information,Shade,Dialog,Notice,TitleCard,CupRecord,TimeTrialRecord};
+enum class UiTouchPart : int8_t {Default=-1,Left=4,Right=5};
 struct UiMenuLayout {
  UiPage page=UiPage::Race;UiMenuRole role=UiMenuRole::Content;
  unsigned group=0;float x=0,y=0,w=400,h=240;bool preserveAspect=false,selected=false;uint8_t columns=0;
+ int8_t touchPart=int8_t(UiTouchPart::Default);
 };
 struct UiQuad {unsigned sprite;float x,y,w,h,alpha=1;uint32_t tint=0xffffffff;bool bottom=false;float u0=0,v0=0,u1=1,v1=1;unsigned movie=~0u;std::array<uint32_t,4> corners{{0xffffffff,0xffffffff,0xffffffff,0xffffffff}};bool additive=false;unsigned vehicleIcon=~0u;uint32_t vehicleColor0=0,vehicleColor1=0xffffffff;bool fontRemap=false;uint32_t fontColor0=0,fontColor1=0xffffffff;bool affine=false;std::array<std::array<float,2>,4> positions{};UiMenuLayout menu{};float screenSlide=0;float titleTransfer=0;float previewFullAlpha=-1;unsigned licensePortrait=~0u;};
 struct UiRacer {unsigned driver=0,rank=1,lap=1;bool finished=false;float x=0,z=0;};
@@ -170,4 +177,5 @@ void layoutMenuScreens(const MenuState&,const std::vector<UiQuad>& source,
 // Does not read or retain textures; movies and live vehicle icons are excluded.
 std::uint32_t uiResidentTextureBytes(const std::vector<UiQuad>&);
 std::vector<UiQuad> composeMenu(const MenuState&,const UiRaceView&);
+UiInput menuTouch(const MenuState&,const std::vector<UiQuad>& lower,float x,float y);
 }

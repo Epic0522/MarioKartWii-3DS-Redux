@@ -91,7 +91,7 @@ void RailInterpolator::calcNextIndices() {
         --m_nextPointIdx;
     }
 
-    if (!m_isOscillating) {
+    if (!m_isOscillating && !m_stopAtEnd) {
         if (m_nextPointIdx == m_pointCount) {
             m_nextPointIdx = 0;
         }
@@ -169,6 +169,8 @@ RailInterpolator::Status RailLinearInterpolator::calc() {
             m_4a = true;
             m_nextPointIdx = m_pointCount - 1;
             m_currPointIdx = m_pointCount - 2;
+            m_curPos = m_points[m_pointCount - 1].pos;
+            m_segmentT = 1.0f;
         }
     }
 
@@ -351,6 +353,8 @@ RailInterpolator::Status RailSmoothInterpolator::calc() {
             m_4a = true;
             m_nextPointIdx = m_pointCount - 1;
             m_currPointIdx = m_pointCount - 2;
+            m_curPos = m_points[m_pointCount - 1].pos;
+            m_segmentT = 1.0f;
         }
     }
 

@@ -1,3 +1,4 @@
+#include <mkw/driver_object_look.hpp>
 #include <mkw/mii_voice.hpp>
 #include <mkw/notification_led.hpp>
 #include <game/kart/KartAction.hh>
@@ -20,6 +21,7 @@
 #include <mkw/mii_portrait.hpp>
 #include <3ds.h>
 #include <mkw/renderer.hpp>
+#include <mkw/item_button.hpp>
 #include <mkw/course_objects.hpp>
 #include <mkw/course_catalog.hpp>
 #include <mkw/qa.hpp>
@@ -171,7 +173,9 @@ static std::array<bool,4> damagedLicenses{};
 static constexpr const char* LicenseDirectory="sdmc:/3ds/mkw-3ds";
 struct LicenseSelectionSaveJob final:mkw::AssetJob {
     unsigned slot=0;mkw::LicenseSave value;bool ok=false;
-    void run()override{ok=mkw::writeLicenseSave(LicenseDirectory,slot,value);}
+    void run()override{
+        ok=mkw::writeLicenseOptions(LicenseDirectory,slot,value);
+    }
 };
 static bool persistLicense(unsigned slot,mkw::LicenseSave& save){
     mkw::LoadingScope loading;
@@ -638,7 +642,8 @@ int main() {
         notificationLed.clear();
         gyroTrick.reset();
         for(unsigned slot=0;slot<4;++slot)menu.licenseUnlocks[slot]=licenseSaves[slot].unlockFlags;
-        if(menu.page==mkw::UiPage::MainMenu)nextUnlock();
+        for(unsigned slot=0;slot<4;++slot)menu.licenseSkipMainMenu[slot]=licenseSaves[slot].settings.skipMainMenu;
+        if(menu.page==mkw::UiPage::MainMenu||(menu.page==mkw::UiPage::Mode&&menu.selection.skipMainMenu))nextUnlock();
         if(menu.page==mkw::UiPage::Pause){mkw::animationStride.store(1);recordPauseStage("menu-enter",true);profiler->finish();}
         renderer.setDualScreenIntro(false);
         renderer.frameSync=true;
@@ -692,6 +697,22 @@ int main() {
         u64 loadWaitStart=0;bool loadRecovery=false;
         std::shared_ptr<LicenseSelectionSaveJob> selectionSave;
         u64 saveStarted=0;
+        auto finishSelectionSave=[&](unsigned slot,const mkw::LicenseSave& updated,bool ok){
+            auto& save=licenseSaves[slot];
+            if(ok){
+                save.settings=updated.settings;
+                menu.licenseSkipMainMenu[slot]=save.settings.skipMainMenu;
+            }else{
+                // Course and drift selection also drive the next page. Keep
+                // the player on the selecting page if that transition failed.
+                if(transition.exiting()&&!transition.visual(menu).rulePage()){
+                    menu=transition.visual(menu);
+                    transition.reset();
+                }
+                mkw::copyLicenseOptions(menu.selection,save.settings);
+            }
+            menu.saveFailed=!ok;
+        };
         auto leave=[&](mkw::UiAction action){
             loader.stop();renderer.waitForGpu();menuAudio.close();
             menuModels.reset(renderer);menuIcons.reset(renderer);
@@ -713,8 +734,7 @@ int main() {
         };
         while(aptMainLoop()){
             if(selectionSave&&selectionSave->done()){
-                menu.saveFailed=!selectionSave->ok;
-                if(selectionSave->ok)licenseSaves[selectionSave->slot]=selectionSave->value;
+                finishSelectionSave(selectionSave->slot,selectionSave->value,selectionSave->ok);
                 selectionSave.reset();saveStarted=0;
             }
             for(unsigned slot=0;slot<4;++slot)menu.licenseUnlocks[slot]=licenseSaves[slot].unlockFlags;
@@ -727,6 +747,12 @@ int main() {
             hidScanInput();unsigned down=hidKeysDown();
             unsigned navigation=down|hidKeysDownRepeat();
             mkw::UiInput input{bool(navigation&(KEY_DUP|KEY_CPAD_UP)),bool(navigation&(KEY_DDOWN|KEY_CPAD_DOWN)),bool(navigation&(KEY_DLEFT|KEY_CPAD_LEFT)),bool(navigation&(KEY_DRIGHT|KEY_CPAD_RIGHT)),bool(down&KEY_A),bool(down&KEY_B),bool(down&KEY_START),bool(down&KEY_Y)};
+            if((down&KEY_TOUCH)&&revealed&&!transition.active()&&menuOnBottom(menu.page)){
+                touchPosition touch{};
+                hidTouchRead(&touch);
+                const auto tapped=mkw::menuTouch(menu,bottomMenuQuads,touch.px,touch.py);
+                if(tapped.accept||tapped.back||tapped.switchType||tapped.touchSlot>=0)input=tapped;
+            }
             if(!revealed){
                 if(menu.page==mkw::UiPage::Error&&(input.back||input.accept))return leave(mkw::UiAction::Exit);
                 // A failed SD read must not expose a partial pause page or
@@ -754,10 +780,12 @@ int main() {
                     pendingRaceMiiConfirm=true;
                 }else{menu.selectRaceMiiRequest=-1;menu.saveFailed=result==mkw::IdentitySelection::Failed;}
             }
+            const bool chosenLicense=beforeInput.page==mkw::UiPage::License&&
+                (menu.page==mkw::UiPage::MainMenu||menu.page==mkw::UiPage::Mode);
             if(acceptedInput){
                 const unsigned slot=std::min(menu.selection.license,3u);
                 auto& save=licenseSaves[slot];menu.licenseRecords=save.records;
-                if(beforeInput.page==mkw::UiPage::License&&menu.page==mkw::UiPage::MainMenu){
+                if(chosenLicense){
                     if(damagedLicenses[slot]){transition.reset();menu.enter(mkw::UiPage::License);menu.saveFailed=true;}
                     else{
                         if(!save.occupied){
@@ -785,15 +813,19 @@ int main() {
                             }
                             if(save.nativeMii[0]!=3){const bool failed=menu.saveFailed;transition.reset();menu=beforeInput;menu.saveFailed=failed;}
                         }else menu.saveFailed=false;
-                        if(save.occupied&&menu.page==mkw::UiPage::MainMenu)menu.selection=save.settings;
+                        if(save.occupied&&menu.page!=mkw::UiPage::License)menu.selection=save.settings;
                         menu.licenseBestTimes[slot]=save.times;menu.licenseOccupied[slot]=save.occupied;
                         menu.licenseNames[slot]=save.name;menu.licenseUnlocks[slot]=save.unlockFlags;
-                        if(save.occupied&&menu.page==mkw::UiPage::MainMenu&&!menu.saveFailed){
+                        if(save.occupied&&menu.page!=mkw::UiPage::License&&!menu.saveFailed){
                          FILE* f=std::fopen("sdmc:/3ds/mkw-3ds/last-license.txt.tmp","w");
                          if(f){const bool wrote=std::fprintf(f,"%u\n",slot)>0;const bool closed=std::fclose(f)==0;
                           if(wrote&&closed)std::rename("sdmc:/3ds/mkw-3ds/last-license.txt.tmp","sdmc:/3ds/mkw-3ds/last-license.txt");}
                         }
                     }
+                }
+                if(beforeInput.page==mkw::UiPage::License&&menu.page==mkw::UiPage::LicenseSettings){
+                    if(damagedLicenses[slot]){transition.reset();menu=beforeInput;menu.saveFailed=true;}
+                    else{menu.selection=save.settings;menu.saveFailed=false;}
                 }
                 if(menu.editLicenseRequest>=0){
                     const unsigned edited=unsigned(menu.editLicenseRequest);menu.editLicenseRequest=-1;
@@ -816,27 +848,33 @@ int main() {
                     // Persist the empty slot as a tombstone: never reimport the
                     // older separate time/stat files after an explicit erase.
                     if(persistLicense(erased,empty)){
-                        licenseSaves[erased]=empty;menu.licenseBestTimes[erased]={};damagedLicenses[erased]=false;menu.licenseOccupied[erased]=false;menu.licenseCups[erased]={};
+                        licenseSaves[erased]=empty;menu.licenseBestTimes[erased]={};damagedLicenses[erased]=false;menu.licenseOccupied[erased]=false;menu.licenseSkipMainMenu[erased]=false;menu.licenseCups[erased]={};
                         menu.selection=empty.settings;menu.saveFailed=false;
                     }else menu.saveFailed=true;
                 }else if(mkw::licenseSelectionNeedsSave(menu,save,damagedLicenses[slot])){
-                    auto updated=save;updated.settings=menu.selection;
-                    if(loader.running()&&action==mkw::UiAction::None){
+                    const bool vsRulesOnly=beforeInput.page==mkw::UiPage::VSRules;
+                    auto settings=save.settings;
+                    if(vsRulesOnly)mkw::copyLicenseVsRules(settings,menu.selection);
+                    else settings=menu.selection;
+                    if(!mkw::licenseOptionsChanged(settings,save.settings)){
+                        save.settings=settings;
+                    }else if(loader.running()&&action==mkw::UiAction::None){
                         // Publish the cached settings only after the atomic save
                         // succeeds. Render/audio continue while SD I/O is slow;
                         // navigation waits so another write cannot race it.
                         selectionSave=std::make_shared<LicenseSelectionSaveJob>();
-                        selectionSave->slot=slot;selectionSave->value=updated;
-                        selectionSave->label="license save";saveStarted=svcGetSystemTick();
+                        selectionSave->slot=slot;selectionSave->value=save;
+                        selectionSave->value.settings=settings;
+                        selectionSave->label="license options";saveStarted=svcGetSystemTick();
                         loader.submit(selectionSave,mkw::AssetPriority::Urgent);
                     }else{
-                        menu.saveFailed=!persistLicense(slot,updated);
-                        if(!menu.saveFailed)save=updated;
+                        auto updated=save;updated.settings=settings;
+                        finishSelectionSave(slot,updated,mkw::writeLicenseOptions(LicenseDirectory,slot,updated));
                     }
                 }
             }
             if(acceptedInput&&(menu.unlockNextRequested||
-                (beforeInput.page==mkw::UiPage::License&&menu.page==mkw::UiPage::MainMenu&&!menu.saveFailed))){
+                (chosenLicense&&menu.page!=mkw::UiPage::License&&!menu.saveFailed))){
                 const auto previous=menu;
                 nextUnlock();
                 // Keep License -> MainMenu's transition when there is no
@@ -903,7 +941,7 @@ int main() {
             }else {loadWaitStart=0;loadRecovery=false;}
             if(!revealed)ticks=0;
             mkw::uiFocusMovieChapter(menu,menuRenderer.cupMovieChapter());
-            transition.advance(menu,ticks,incomingReady);
+            if(!selectionSave)transition.advance(menu,ticks,incomingReady);
             if(transition.holding())menuProfile->hold();
             menuModels.advance(ticks);
             action=transition.takeAction();
@@ -1499,10 +1537,11 @@ int main() {
         char path[128];snprintf(path,sizeof path,"models/%sdriver.dskm",prefix);
         bool ok=driver&&driverAnimation.load(path,*driver);driverAnimation.fullRate=true;driverController.reset();driverAnimation.resetLook();driverPose={};
         if(driver)driverAnimation.prepareLitSkinning(*driver);else driverAnimation.skinNormals(false);
-        for(unsigned i=0;i<driverAnimation.count();++i)driverController.setDuration(driverAnimation.name(i),driverAnimation.duration(i));
-        if(bike){static const char* kartNames[]={"sjump_a","sjump_b","sjump_c"};static const char* bikeNames[]={"sjump_ma","sjump_mb","sjump_mc"};
-            for(unsigned i=0;i<3;++i){int clip=driverAnimation.find(bikeNames[i]);if(clip>=0)driverController.setDuration(kartNames[i],driverAnimation.duration(clip));}
+        for(const char* name:mkw::DriverController::names){
+            const int clip=driverAnimation.find(mkw::driverVehicleClipName(name,bike));
+            if(clip>=0)driverController.setDuration(name,driverAnimation.duration(clip));
         }
+        driverController.setBlink(driverAnimation.faceDuration(driverAnimation.face("wink")),selectedVehicle().character+1);
         LOGF("driver_loaded %s clips=%u animation=%d linear_free=%lu",prefix,driverAnimation.count(),ok,(unsigned long)linearSpaceFree());
         bool complete=ok&&vehicle&&(replay||vehicleShadow);
         if(!replay&&selectedVehicle().character==23){
@@ -1547,6 +1586,7 @@ int main() {
     courseObjects.setAllocationReserve(pauseTextureReserve());
     bool trackLoadFailed=false;
     int trackCourse=-1; // Course whose scenery is completely resident, or -1.
+    mkw::ItemButton itemButton;
     auto resetRaceSystems=[&](bool reload){
         if(!fullRace)return;
         battleTicks=0;raceHud.speedometer=false;raceHud.resetBattleView();
@@ -1591,6 +1631,7 @@ int main() {
                 if(balloonBattle.replenish(unsigned(racer)))balloonRuntime.replenish(unsigned(racer));
         },nullptr);
         if(!raceGrid.reset()){trackLoadFailed=true;report("FAIL course CPU route: race suspended; choose another map");}
+        itemButton.reset();
         raceItems->resetFromCourse(raceGrid.count());
         if(battleMode&&!raceGrid.ai().setBattleSources(*raceItems,coinRunnersMode?&coinBattle:nullptr)){
             trackLoadFailed=true;report("FAIL original battle search graph");
@@ -2010,6 +2051,7 @@ int main() {
         gyroTrick.read(fullRace&&!qaMode&&!autoplay&&!replay&&dataReady&&
                        menu.page==mkw::UiPage::Race&&!intro.active()&&!results.active());
         if(autoplay){if(intro.active())held=down=0;else autopilot->race(held,down,physicsSteps,results.active(),endMenu,menu.cursor);if(autopilot->finished())break;}
+        itemButton.sample(osGetTime(),bool(held&KEY_L));
 #ifdef MKW_FRAME_CAPTURE
         // Diagnostic build only: L+R+Down starts a bounded RAM capture.
         // Consume the chord so it does not use an item or hop while arming.
@@ -2173,7 +2215,7 @@ int main() {
                         raceItems->setBattleScores(scores);
                     }
                     raceGrid.driveLocal=afterGoal||(autoplay&&autopilot->routeDrive());
-                    std::array<mkw::ItemInput,12> inputs{};inputs[0]={bool(held&KEY_L),mkw::circlePadThrowBack(pad.dy),pad.dy > 40};
+                    std::array<mkw::ItemInput,12> inputs{};inputs[0]={itemButton.held(),mkw::circlePadThrowBack(pad.dy),pad.dy > 40};
                     if(afterGoal)inputs[0]={};
                     else if(raceGrid.driveLocal){
                         inputs[0]=raceItems->autoItemInput(0);
@@ -2533,18 +2575,28 @@ int main() {
                 if(fullRace)signals.finishType=mkw::driverFinishType(raceGrid.rank(),K::System::RaceConfig::Instance()->raceScenario().playerCount);
                 signals.accelerating=kart->status().onBit(K::Kart::eStatus::Accelerate);signals.braking=kart->status().onBit(K::Kart::eStatus::Brake);
                 signals.countdown=unsigned(K::System::RaceManager::Instance()->stage())<=1;
-                if(fullRace){mkw::driverItemSignals(signals,*raceItems,0);driverCollisionLooks[0].apply(signals,driverChoice);}
-                signals.blink=physicsSteps%180==0;
+                if(kart->status().onBit(K::Kart::eStatus::InATrick)){
+                    signals.trickDirection=unsigned(kart->jump()->direction());
+                    signals.trickSurface=unsigned(kart->jump()->variant());
+                }else if(signals.trick)signals.trickDirection=unsigned(kart->inputs()->currentState().trick);
+                if(fullRace){mkw::driverItemSignals(signals,*raceItems,0);mkw::driverObjectSignals(signals,0,vec(kart->pos()),raceItems.get(),&raceHud);driverCollisionLooks[0].apply(signals,driverChoice);}
+
                 driverPose=driverController.step(signals);
-                if(fullRace)opponents.step(physicsSteps,*raceItems,driverCollisionLooks);
+                if(fullRace)opponents.step(physicsSteps,*raceItems,driverCollisionLooks,&raceHud);
                 if(driver){
                     mkw::DriverLookParameters parameters;const auto& choice=selectedVehicle();
                     const bool available=mkw::driverLookParameters(choice.character,choice.vehicle,parameters);
                     C3D_Mtx seated=vehicleAnimation.body();Mtx_Translate(&seated,0,choice.seatY,choice.seatZ,true);
+                    const bool looking=available&&signals.hasLookTarget&&mkw::driverLookAllowed(driverPose.clipName,
+                        kart->status().onBit(K::Kart::eStatus::InATrick),kart->status().onBit(K::Kart::eStatus::OverZipper));
+                    mkw::driverObjectLookAcknowledge(0,looking);
+                    // USA807b84ac: source hit-state modifier for foot impulses.
+                    const bool reducedFootNoise=kart->status().onBit(K::Kart::eStatus::LargeFlipHit)&&
+                        kart->status().onBit(static_cast<K::Kart::eStatus>(56),K::Kart::eStatus::ZipperBoost);
                     driverAnimation.stepLook(driverAnimation.find(mkw::driverVehicleClipName(driverPose.clipName,bike)),driverPose.frame,physicsSteps,
-                        available&&signals.hasLookTarget&&mkw::driverLookAllowed(driverPose.clipName,
-                            kart->status().onBit(K::Kart::eStatus::InATrick),kart->status().onBit(K::Kart::eStatus::OverZipper)),
-                        signals.lookTarget,seated,true,parameters,driverPose,signals.handleRelativeBike,kart->physics()->pose()[1,0],kart->physics()->pose()[1,2],signals.lookResponse);
+                        looking,
+                        signals.lookTarget,seated,true,parameters,driverPose,signals.handleRelativeBike,kart->physics()->pose()[1,0],kart->physics()->pose()[1,2],signals.lookResponse,reducedFootNoise,
+                        !kart->status().onBit(K::Kart::eStatus::DisableBackwardsAccel));
                 }
                 // Clip clocks observe every source tick, including the iterations
                 // where no graphics are submitted.
@@ -2980,7 +3032,7 @@ int main() {
                 clipName=mkw::driverVehicleClipName(clipName,cameraKart->param()->isBike());
                 float clipFrame=presentation.frame;
                 if(!std::strcmp(clipName,"jump")&&driverAnimation.find(clipName)<0){clipName="jump_st";int clip=driverAnimation.find(clipName);clipFrame=clip>=0?driverAnimation.duration(clip)-1:0;}
-                if(driverAnimation.face(clipName)>=0){presentation.faceName=clipName;presentation.faceFrame=clipFrame;}
+                if(driverAnimation.face(clipName)>=0&&(!presentation.faceName||std::strcmp(presentation.faceName,"wink"))){presentation.faceName=clipName;presentation.faceFrame=clipFrame;}
                 if(effectsTest&&frames>=180){static const char* fixture[]={"sjump_a","sjump_b","sjump_c"};clipName=fixture[(frames-180)/60];clipFrame=(frames-180)%60;}
                 if(animationTest){
                     unsigned local=frames%fixtureFrames,interval=garageTest?2:12;
@@ -3065,7 +3117,7 @@ int main() {
                 renderer.drawShadowVolumes(&shadow,1,.5f);
             }
             profiler->mark(Profile::Opponents);
-            if(fullRace)raceHud.drawWorld(renderer,*raceItems,vec(cameraKart->pos()),physicsSteps);
+            if(fullRace)raceHud.drawWorld(renderer,*raceItems,vec(cameraKart->pos()),physicsSteps,playerDynamicShadow);
             if(fullRace)lakitu.draw(renderer);
             profiler->mark(Profile::Items);
             auto drawSkinned=[&](const mkw::DriverAnimation* bank,const mkw::Model& model,const C3D_Mtx& matrix){
@@ -3115,47 +3167,51 @@ int main() {
             // depth intact so opaque actors and entered snow still occlude them.
             const bool mergeJudgeShadow=playerDynamicShadow&&fullRace&&lakitu.shadowVisible();
             if(mergeJudgeShadow)renderer.setShadowUnion(true);
-            if(playerDynamicShadow&&vehicle&&(!fullRace||!raceItems->hud(0).bullet)&&playerBattleVisible){
+            if(playerDynamicShadow&&vehicle&&playerBattleVisible){
                 std::array<mkw::Renderer::ShadowCaster,32> casters{};unsigned casterCount=0;
                 auto caster=[&](const mkw::Model* model,const C3D_Mtx& matrix,const mkw::DriverAnimation* bank=nullptr){
                     if(!model||casterCount==casters.size())return;
                     auto& c=casters[casterCount++];c.model=model;c.transform=matrix;c.softTerrain=insideSoftTerrain;c.movingSupport=objectSupport;
                     if(bank&&bank->gpuSkinned()){c.palette=bank->palette();c.bones=bank->matrixCount();}
                 };
-                const C3D_Mtx chassis=vehicleAnimation.body();caster(vehicle.get(),chassis,bodyAnimation.get());
-                if(driver){C3D_Mtx seated=chassis;const auto& choice=selectedVehicle();
-                    if(!replay)Mtx_Translate(&seated,0,choice.seatY,choice.seatZ,true);
-                    caster(driver.get(),seated,&driverAnimation);
-                    C3D_Mtx head;if(miiHeadTransform(seated,head))caster(playerMiiHead->shadowModel(),head);}
-                const auto contactPose=vehicleAnimation.snapshot();
-                const bool rescueContact=cameraKart->status().onBit(K::Kart::eStatus::BeforeRespawn,K::Kart::eStatus::InRespawn);
-                const bool tiltedContact=mkw::playerShadow::hideContactForRoll(
-                    {chassis.r[0].x,chassis.r[1].x,chassis.r[2].x},
-                    {chassis.r[0].y,chassis.r[1].y,chassis.r[2].y});
-                for(unsigned w=0;w<vehicleAnimation.wheelCount();++w){
-                    const auto before=casterCount;
-                    caster(wheels[vehicleAnimation.modelIndex(w)].get(),vehicleAnimation.wheel(w));
-                    if(casterCount>before){
-                        auto& part=casters[casterCount-1];part.wheelContact=cameraKart->collisionData(w).bFloor;
-                        part.contactCenter=contactPose.tirePositions[w];
-                        part.contactNormal=mkw::normalized(vec(cameraKart->collisionData(w).floorNrm));
-                        // Wheelie is intentionally exempt from the small-hop allowance.
-                        // Bike wheel 0 is the front; keep only the rear decal.
-                        const bool liftedFront=selectedVehicle().bike&&w==0&&cameraKart->status().onBit(K::Kart::eStatus::Wheelie);
-                        part.contactRadius=liftedFront?0.f:contactPose.radius[w]*contactPose.scale.y;
-                        part.hideContact=rescueContact||tiltedContact||courseObjects.suppressWheelContact(part.contactCenter,part.contactRadius);
-                        part.contactSpread=1.53f*.8f*1.2f;
-                        // Wheel roll is around local X, so its width/axle are
-                        // stable through wheel spin. Retain authored rear scale.
-                        const auto& wheelMesh=*part.model;
-                        const mkw::Vec3 axle{part.transform.r[0].x,part.transform.r[1].x,part.transform.r[2].x};
-                        const float halfWidth=.5f*(wheelMesh.maximum.x-wheelMesh.minimum.x)*mkw::length(axle);
-                        part.contactHalfWidth=(halfWidth*1.15f+1.f)*1.1f*1.15f*1.2f;
+                if(fullRace&&raceItems->hud(0).bullet){
+                    if(raceHud.bulletCaster(0,casters[0]))casterCount=1;
+                }else{
+                    const C3D_Mtx chassis=vehicleAnimation.body();caster(vehicle.get(),chassis,bodyAnimation.get());
+                    if(driver){C3D_Mtx seated=chassis;const auto& choice=selectedVehicle();
+                        if(!replay)Mtx_Translate(&seated,0,choice.seatY,choice.seatZ,true);
+                        caster(driver.get(),seated,&driverAnimation);
+                        C3D_Mtx head;if(miiHeadTransform(seated,head))caster(playerMiiHead->shadowModel(),head);}
+                    const auto contactPose=vehicleAnimation.snapshot();
+                    const bool rescueContact=cameraKart->status().onBit(K::Kart::eStatus::BeforeRespawn,K::Kart::eStatus::InRespawn);
+                    const bool tiltedContact=mkw::playerShadow::hideContactForRoll(
+                        {chassis.r[0].x,chassis.r[1].x,chassis.r[2].x},
+                        {chassis.r[0].y,chassis.r[1].y,chassis.r[2].y});
+                    for(unsigned w=0;w<vehicleAnimation.wheelCount();++w){
+                        const auto before=casterCount;
+                        caster(wheels[vehicleAnimation.modelIndex(w)].get(),vehicleAnimation.wheel(w));
+                        if(casterCount>before){
+                            auto& part=casters[casterCount-1];part.wheelContact=cameraKart->collisionData(w).bFloor;
+                            part.contactCenter=contactPose.tirePositions[w];
+                            part.contactNormal=mkw::normalized(vec(cameraKart->collisionData(w).floorNrm));
+                            // Wheelie is intentionally exempt from the small-hop allowance.
+                            // Bike wheel 0 is the front; keep only the rear decal.
+                            const bool liftedFront=selectedVehicle().bike&&w==0&&cameraKart->status().onBit(K::Kart::eStatus::Wheelie);
+                            part.contactRadius=liftedFront?0.f:contactPose.radius[w]*contactPose.scale.y;
+                            part.hideContact=rescueContact||tiltedContact||courseObjects.suppressWheelContact(part.contactCenter,part.contactRadius);
+                            part.contactSpread=1.53f*.8f*1.2f;
+                            // Wheel roll is around local X, so its width/axle are
+                            // stable through wheel spin. Retain authored rear scale.
+                            const auto& wheelMesh=*part.model;
+                            const mkw::Vec3 axle{part.transform.r[0].x,part.transform.r[1].x,part.transform.r[2].x};
+                            const float halfWidth=.5f*(wheelMesh.maximum.x-wheelMesh.minimum.x)*mkw::length(axle);
+                            part.contactHalfWidth=(halfWidth*1.15f+1.f)*1.1f*1.15f*1.2f;
+                        }
                     }
+                    for(unsigned j=0;j<accessories.size();++j)if(accessories[j])
+                        for(unsigned n=0;n<vehicleAnimation.accessoryCount(mkw::GarageExtraNames[j]);++n)
+                            caster(accessories[j].get(),vehicleAnimation.accessory(mkw::GarageExtraNames[j],accessoryAnimations[j]&&accessoryAnimations[j]->handleDriveClip()>=0,n),accessoryAnimations[j].get());
                 }
-                for(unsigned j=0;j<accessories.size();++j)if(accessories[j])
-                    for(unsigned n=0;n<vehicleAnimation.accessoryCount(mkw::GarageExtraNames[j]);++n)
-                        caster(accessories[j].get(),vehicleAnimation.accessory(mkw::GarageExtraNames[j],accessoryAnimations[j]&&accessoryAnimations[j]->handleDriveClip()>=0,n),accessoryAnimations[j].get());
                 std::array<const mkw::Model*,256> receivers{};unsigned receiverCount=0;
                 for(const auto& model:track)if(receiverCount<receivers.size())receivers[receiverCount++]=model.get();
                 const auto origin=vec(cameraKart->pos());

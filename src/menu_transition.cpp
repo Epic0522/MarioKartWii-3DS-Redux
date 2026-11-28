@@ -73,10 +73,10 @@ const char* uiSelectedMenuControl(const MenuState& state,bool back){
 
 float uiMenuMaxDelay(const MenuState& state){
  switch(state.page){
- case UiPage::License:return std::max(maximum("LicenseSelectT"),maximum("LicenseSelectB"));
+ case UiPage::License:return std::max({maximum("LicenseSelectT"),maximum("LicenseSelectB"),maximum("FileAdmin")});
  case UiPage::MainMenu:return std::max(maximum("FileAdmin"),std::max(maximum("TopMenuWifiWaku"),maximum("TopMenuChannelWaku")));
  case UiPage::Settings:return maximum("OptionTopButton");
- case UiPage::LicenseSettings:return maximum("LicenseManagementButton");
+ case UiPage::LicenseSettings:return licenseSettingsRowDelay(LicenseSettingsRows-1);
  case UiPage::RecordsGeneral:case UiPage::RecordsFavorites:case UiPage::RecordsOther:return maximum("Record");
  case UiPage::Mode:return delay("SingleTop","ButtonBT"); // Mission control is absent.
  case UiPage::EngineClass:return maximum("ClassSelect2");
@@ -126,7 +126,9 @@ bool uiMenuChangesSection(UiPage from,UiPage to,UiAction action){
  if((from==UiPage::Pause||from==UiPage::QuitConfirm)&&
     to!=UiPage::Pause&&to!=UiPage::QuitConfirm&&to!=UiPage::Race)return true;
  return (from==UiPage::MainMenu&&to==UiPage::Mode)||(from==UiPage::Mode&&to==UiPage::MainMenu)
+     ||(from==UiPage::License&&to==UiPage::LicenseSettings)||(from==UiPage::LicenseSettings&&to==UiPage::License)
      ||(from==UiPage::MainMenu&&to==UiPage::LicenseSettings)||(from==UiPage::LicenseSettings&&to==UiPage::MainMenu)
+     ||(from==UiPage::License&&to==UiPage::Mode)||(from==UiPage::Mode&&to==UiPage::License)
      ||from==UiPage::Intro||to==UiPage::Intro||from==UiPage::Race||to==UiPage::Race;
 }
 
@@ -149,6 +151,10 @@ bool MenuTransition::begin(const MenuState& before,const MenuState& after,bool b
  fromBackground_=uiBackdropModelIndex(before);toBackground_=uiBackdropModelIndex(after);
  exitHold_=uiMenuExitHold(before,back);outDelay_=uiMenuMaxDelay(before);inDelay_=uiMenuMaxDelay(after);
  selectedControl_=back?"":uiSelectedMenuControl(before);
+ if(!back&&before.page==UiPage::License&&after.page==UiPage::LicenseSettings){
+  selectedControl_="FileAdmin";
+  exitHold_=uiButtonConfirmFrames(selectedControl_);
+ }
  section_=uiMenuChangesSection(before.page,after.page,action);
  // Retail shares Cup/Course controls and skips forward exit/entrance
  // (USA 8082761c, 80825b60, 808275c0). The two-LCD reflow separates
@@ -190,6 +196,11 @@ UiAction MenuTransition::input(MenuState& logical,UiInput key){
  if(ready_!=UiAction::None)return takeAction();
  MenuState before=logical;
  const UiAction action=logical.input(key);
+ if(key.accept&&!key.back&&key.touchSlot>=0&&before.choiceVisible(unsigned(key.touchSlot))){
+  const unsigned previous=before.cursor;
+  before.cursor=unsigned(key.touchSlot);
+  if(previous!=before.cursor)uiFocusSelect(before,previous);
+ }
  if(before.page==UiPage::MainMenu&&key.accept&&!key.back){
   // Keep the same press clock on an outgoing snapshot and on unavailable
   // destinations which stay on this page. Moving focus alone never starts it.

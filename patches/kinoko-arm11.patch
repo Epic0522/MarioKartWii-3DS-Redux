@@ -647,9 +647,6 @@ diff --git a/source/game/field/BoxColManager.hh b/source/game/field/BoxColManage
 old mode 100644
 new mode 100755
 diff --git a/source/game/field/CollisionDirector.cc b/source/game/field/CollisionDirector.cc
-old mode 100644
-new mode 100755
-index a2d2abf..73874b0
 --- a/source/game/field/CollisionDirector.cc
 +++ b/source/game/field/CollisionDirector.cc
 @@ -1,4 +1,5 @@
@@ -658,7 +655,7 @@ index a2d2abf..73874b0
  
  #include "game/field/ObjectDrivableDirector.hh"
  
-@@ -77,6 +78,8 @@ bool CollisionDirector::checkSphereFull(f32 radius, const EGG::Vector3f &v0,
+@@ -77,6 +78,8 @@
      colliding |= ObjectDrivableDirector::Instance()->checkSphereFull(radius, v0, v1, flags, pInfo,
              pFlagsOut, timeOffset);
  
@@ -667,7 +664,7 @@ index a2d2abf..73874b0
      if (colliding) {
          if (pInfo) {
              pInfo->tangentOff = pInfo->bbox.min + pInfo->bbox.max;
-@@ -118,6 +121,8 @@ bool CollisionDirector::checkSphereFullPush(f32 radius, const EGG::Vector3f &v0,
+@@ -118,6 +121,8 @@
      colliding |= ObjectDrivableDirector::Instance()->checkSphereFullPush(radius, v0, v1, flags,
              pInfo, pFlagsOut, timeOffset);
  
@@ -676,16 +673,16 @@ index a2d2abf..73874b0
      if (colliding) {
          if (pInfo) {
              pInfo->tangentOff = pInfo->bbox.min + pInfo->bbox.max;
-@@ -228,6 +233,8 @@ bool CollisionDirector::checkSphereCachedFullPush(f32 radius, const EGG::Vector3
+@@ -227,6 +232,8 @@
+ 
      colliding |= ObjectDrivableDirector::Instance()->checkSphereCachedFullPush(radius, pos, prevPos,
              typeMask, colInfo, typeMaskOut, timeOffset);
- 
-+    if(colliding&&typeMaskOut)ObjectCasinoRoulette::carryCourseContact(colInfo,*typeMaskOut,pos);
 +
++    if(colliding&&typeMaskOut)ObjectCasinoRoulette::carryCourseContact(colInfo,*typeMaskOut,pos);
+ 
      if (colliding) {
          if (colInfo) {
-             colInfo->tangentOff = colInfo->bbox.min + colInfo->bbox.max;
-@@ -266,6 +273,28 @@ void CollisionDirector::pushCollisionEntry(f32 dist, KCLTypeMask *typeMask, KCLT
+@@ -266,6 +273,49 @@
      m_entries[m_collisionEntryCount++] = CollisionEntry(kclTypeBit, attribute, dist);
  }
  
@@ -711,16 +708,34 @@ index a2d2abf..73874b0
 +    return hit;
 +}
 +
++bool CollisionDirector::checkDriverFootSphere(f32 radius,const EGG::Vector3f &pos,
++        const EGG::Vector3f &prevPos,EGG::Vector3f &push,EGG::Vector3f &normal) {
++    const auto savedEntries=m_entries;
++    const auto savedCount=m_collisionEntryCount;
++    const auto *savedClosest=m_closestCollisionEntry;
++    auto *course=CourseColMgr::Instance();
++    auto *savedNoBounce=course->noBounceWallInfo();
++    course->clearNoBounceWallInfo();
++    CollisionInfo info{};
++    KCLTypeMask mask=0;
++    static_assert(KCL_TYPE_FLOOR==0x20e80fff);
++    const bool hit=checkSphereFullPush(radius,pos,prevPos,KCL_TYPE_FLOOR,&info,&mask,0);
++    push=hit?info.tangentOff:EGG::Vector3f::zero;
++    normal=hit?info.floorNrm:EGG::Vector3f::zero;
++    m_entries=savedEntries;
++    m_collisionEntryCount=savedCount;
++    m_closestCollisionEntry=savedClosest;
++    course->setNoBounceWallInfo(savedNoBounce);
++    return hit;
++}
++
  /// @brief Finds the closest KCL triangle out of the list of tris we are colliding with
  /// @addr{0x807BD96C}
  /// @param type Filters the result for particular KCL types
 diff --git a/source/game/field/CollisionDirector.hh b/source/game/field/CollisionDirector.hh
-old mode 100644
-new mode 100755
-index f48aa6c..c97e4a2
 --- a/source/game/field/CollisionDirector.hh
 +++ b/source/game/field/CollisionDirector.hh
-@@ -79,6 +79,11 @@ public:
+@@ -79,6 +79,14 @@
              const EGG::Vector3f &prevPos, KCLTypeMask typeMask, CollisionInfo *info,
              KCLTypeMask *typeMaskOut, u32 timeOffset);
  
@@ -728,6 +743,9 @@ index f48aa6c..c97e4a2
 +    // pending no-bounce output while using the same course/drivable KCL path.
 +    bool checkCameraSphere(f32 radius, const EGG::Vector3f &pos,
 +            const EGG::Vector3f &prevPos, EGG::Vector3f &push, bool &wall);
++    // Driver node callback, USA807c87bc. Preserve the completed physics pass.
++    bool checkDriverFootSphere(f32 radius,const EGG::Vector3f &pos,
++            const EGG::Vector3f &prevPos,EGG::Vector3f &push,EGG::Vector3f &normal);
 +
      void resetCollisionEntries(KCLTypeMask *ptr);
      void pushCollisionEntry(f32 dist, KCLTypeMask *typeMask, KCLTypeMask kclTypeBit,
@@ -3894,10 +3912,9 @@ index d7a77d2..29e8321
 diff --git a/source/game/field/obj/ObjectFireSnakeV.cc b/source/game/field/obj/ObjectFireSnakeV.cc
 old mode 100644
 new mode 100755
-index a1f7c65..7d8e703
 --- a/source/game/field/obj/ObjectFireSnakeV.cc
 +++ b/source/game/field/obj/ObjectFireSnakeV.cc
-@@ -16,8 +16,10 @@ ObjectFireSnakeV::ObjectFireSnakeV(const System::MapdataGeoObj &params)
+@@ -16,8 +16,10 @@
  
      calcTransform();
  
@@ -3910,7 +3927,7 @@ index a1f7c65..7d8e703
  }
  
  /// @addr{0x806C3548}
-@@ -29,7 +31,7 @@ void ObjectFireSnakeV::init() {
+@@ -29,7 +31,7 @@
      ObjectFireSnake::enterDespawned();
  
      m_visualPos = m_sunPos;
@@ -3919,7 +3936,29 @@ index a1f7c65..7d8e703
  }
  
  /// @addr{0x806C2D54}
-@@ -70,8 +72,8 @@ void ObjectFireSnakeV::enterFalling() {
+@@ -44,14 +46,19 @@
+     StateManager::calc();
+ 
+     u32 frame = System::RaceManager::Instance()->timer() - m_delayFrame;
+-    if (frame % m_cycleDuration == 0) {
++    if (m_cycleDuration && frame % m_cycleDuration == 0) {
++        if (m_currentStateId == 6) m_pendingCycle = true;
++        else m_nextStateId = 1;
++    }
++    if (m_currentStateId == 0 && m_pendingCycle) {
++        m_pendingCycle = false;
+         m_nextStateId = 1;
+     }
+ 
+     if (m_currentStateId >= 1 && m_currentStateId <= 4) {
+         ++m_age;
+         if (m_age >= 600 && m_currentStateId == 3) {
+-            m_nextStateId = 0;
++            m_nextStateId = 6;
+         }
+     }
+ 
+@@ -70,8 +77,8 @@
  
      m_age = 0;
      m_visualPos = m_sunPos;
@@ -3930,13 +3969,78 @@ index a1f7c65..7d8e703
      m_fallSpeed = m_distFromPipe / FALL_DURATION;
  }
  
+@@ -128,4 +135,37 @@
+     setPos(m_visualPos);
+ }
+ 
++// Requested presentation change: a timed-out volcano snake hops back
++// toward its authored pipe/launch edge, then falls below the course. Hits
++// still use the original state5. No terrain search or extra collision pass.
++void ObjectFireSnakeV::enterRetiring() {
++    m_bounceDir = m_sunPos - m_visualPos;
++    m_bounceDir.y = 0.0f;
++    if (m_bounceDir.squaredLength() < 1.0f) m_bounceDir = -m_launchDir;
++    m_bounceDir.y = 0.0f;
++    m_bounceDir.normalise2();
++    m_retireHopFrame = m_retireLowFrames = 0;
++}
++
++void ObjectFireSnakeV::calcRetiring() {
++    m_visualPos.x += m_bounceDir.x * 20.0f;
++    m_visualPos.z += m_bounceDir.z * 20.0f;
++    m_visualPos.y += 60.0f - GRAVITY * static_cast<f32>(m_retireHopFrame);
++    if (m_retireHopFrame > COL_CHECK_DELAY_FRAMES) {
++        CollisionInfo info;
++        if (CollisionDirector::Instance()->checkSphereFull(RADIUS, m_visualPos,
++                EGG::Vector3f::inf, KCL_TYPE_FLOOR, &info, nullptr, 0)) {
++            m_visualPos += info.tangentOff;
++            m_retireHopFrame = 0;
++        }
++    }
++    ++m_retireHopFrame;
++    // Keep the trailing segments alive for their20-frame history too.
++    const f32 bottom = std::min(m_initialPos.y, m_sunPos.y) - 1800.0f;
++    m_retireLowFrames = m_visualPos.y < bottom ? m_retireLowFrames + 1 : 0;
++    if (m_retireLowFrames > 20) m_nextStateId = 0;
++    setMatrixTangentTo(EGG::Vector3f::ey, m_bounceDir);
++    setPos(m_visualPos);
++}
++
+ } // namespace Kinoko::Field
 diff --git a/source/game/field/obj/ObjectFireSnakeV.hh b/source/game/field/obj/ObjectFireSnakeV.hh
 old mode 100644
 new mode 100755
-index 6dc5f79..7bbeef5
 --- a/source/game/field/obj/ObjectFireSnakeV.hh
 +++ b/source/game/field/obj/ObjectFireSnakeV.hh
-@@ -73,6 +73,7 @@ private:
+@@ -14,6 +14,8 @@
+ 
+ private:
+     void calcSub();
++    void enterRetiring();
++    void calcRetiring();
+ 
+     /// @addr{0x806C30F0}
+     void enterDespawned() {
+@@ -55,7 +57,7 @@
+         ObjectFireSnake::calcDespawning();
+     }
+ 
+-    static constexpr std::array<StateManagerEntry, 6> STATE_ENTRIES = {{
++    static constexpr std::array<StateManagerEntry, 7> STATE_ENTRIES = {{
+             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterDespawned,
+                     &ObjectFireSnakeV::calcDespawned>(0)},
+             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterFalling,
+@@ -68,11 +70,17 @@
+                     &ObjectFireSnakeV::calcBounce>(4)},
+             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterDespawning,
+                     &ObjectFireSnakeV::calcDespawning>(5)},
++            {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterRetiring,
++                    &ObjectFireSnakeV::calcRetiring>(6)},
+     }};
+ 
++    u32 m_retireHopFrame = 0;
++    u32 m_retireLowFrames = 0;
++    bool m_pendingCycle = false;
      const u16 m_cycleDuration;
      const f32 m_distFromPipe;
      f32 m_fallSpeed;

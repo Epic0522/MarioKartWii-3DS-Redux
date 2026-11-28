@@ -46,7 +46,7 @@ int main(int argc,char** argv){
  composeMenu(confirm,{},source);layoutMenuScreens(confirm,source,top,bottom);
  bool coursePreview=false,modal=false;std::set<unsigned> underlayChoices;
  for(const auto& q:top){coursePreview|=q.menu.page==UiPage::Course&&q.menu.role==UiMenuRole::Preview;modal|=q.menu.page==UiPage::Confirm&&q.menu.role==UiMenuRole::Choice;}
- for(const auto& q:bottom){if(q.menu.page==UiPage::Course&&q.menu.role==UiMenuRole::Choice)underlayChoices.insert(q.menu.group);assert(q.menu.page!=UiPage::Confirm);}
+ for(const auto& q:bottom){if(q.menu.page==UiPage::Course&&q.menu.role==UiMenuRole::Choice)underlayChoices.insert(q.menu.group);assert(q.menu.page!=UiPage::Confirm); }
  assert(coursePreview&&modal&&underlayChoices.size()==4);
  confirm.selection.mode=UiMode::GrandPrix;
  composeMenu(confirm,{},source);layoutMenuScreens(confirm,source,top,bottom);

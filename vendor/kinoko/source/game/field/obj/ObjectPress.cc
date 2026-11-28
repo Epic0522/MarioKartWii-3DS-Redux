@@ -136,6 +136,7 @@ void ObjectPress::calcRaised() {
     if (--m_raisedTimer == 0) {
         m_state = State::WindUp;
         m_windUpTimer = WINDUP_FRAMES;
+        cueDriverLook(5000.f,90,60,transform().base(2)*2500.f);
     }
 }
 
@@ -236,6 +237,7 @@ void ObjectPressSenko::startWindup() {
 
     m_state = State::WindUp;
     m_windUpTimer = WINDUP_DURATION;
+    cueDriverLook(5000.f,90,60,transform().base(2)*2500.f);
 }
 
 } // namespace Kinoko::Field

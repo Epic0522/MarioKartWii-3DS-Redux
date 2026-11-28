@@ -53,6 +53,7 @@ void ObjectDossunNormal::startBeforeFall() {
     m_anmState = AnmState::BeforeFall;
     m_beforeFallTimer = static_cast<s32>(BEFORE_FALL_DURATION);
     m_cycleTimer = static_cast<s32>(m_fullDuration);
+    cueDriverLook(3000.f,100,60,transform().base(2)*5000.f);
 }
 
 /// @addr{0x80760490}
@@ -64,6 +65,9 @@ void ObjectDossunNormal::calcInactive() {
     if (--m_stillTimer == 0) {
         startBeforeFall();
     }
+
+    if(m_stillTimer==SHAKE_DURATION)
+        cueDriverLook(3000.f,100,60,transform().base(2)*5000.f);
 
     if (m_stillTimer <= SHAKE_DURATION) {
         cueSound(0x242, SoundCall::StartNew); // SE_CC_DOSSUN_PRE_PRESS (retail 80753544)

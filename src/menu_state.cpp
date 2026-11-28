@@ -91,13 +91,13 @@ unsigned MenuState::count()const{
  switch(page){
  case UiPage::License:return 4;
  case UiPage::Drift:case UiPage::VSMode:case UiPage::Settings:return 3;
- case UiPage::LicenseSettings:return 5;
+ case UiPage::LicenseSettings:return LicenseSettingsRows;
  case UiPage::VSRules:return 7;
  case UiPage::BattleRules:return 6;
  case UiPage::Mode:return 4;
  case UiPage::EngineClass:return engineUnlocked(3)?4:3;
  case UiPage::Results:return finalRace?1:2;
- case UiPage::MainMenu:return unsigned(UiMainMenuControls.size())+1;
+ case UiPage::MainMenu:return unsigned(UiMainMenuControls.size())+unsigned(!selection.skipMainMenu);
  case UiPage::Character:return unsigned(UiCharacterDrivers.size());
  case UiPage::Vehicle:return selection.mode==UiMode::Battle?2:kartsOnly(*this)||bikesOnly(*this)?6:12;
  case UiPage::TeamConfirm:return 1;
@@ -198,9 +198,11 @@ void MenuState::confirmRaceMii(unsigned weight,unsigned character){
 void MenuState::advance(unsigned ticks){age+=ticks;focusAge+=ticks;uiFocusAdvance(*this,ticks);}
 
 void MenuState::enter(UiPage next){
+ if(next==UiPage::MainMenu&&selection.skipMainMenu)next=UiPage::Mode;
  if((next==UiPage::VSRules||next==UiPage::BattleRules)&&!rulePage())rulesEntry=selection;
  normalize(selection);
  page=next;age=focusAge=0;unavailable=false;cursor=0;
+ previousRaceCount=0;
  switch(page){
  case UiPage::Title:{
   // Retail 806098c0..9990: any occupied license's completion bit56
@@ -242,6 +244,27 @@ UiAction MenuState::input(UiInput key){
  normalize(selection);
  if(page==UiPage::Unlock){if(key.accept)unlockNextRequested=true;return UiAction::None;}
  cursor=std::min(cursor,count()-1);
+
+ if(key.touchSlot>=0&&unsigned(key.touchSlot)<count()&&choiceVisible(unsigned(key.touchSlot))){
+  const unsigned previous=cursor;
+  cursor=unsigned(key.touchSlot);
+  if(cursor!=previous){
+   if(cursor==auxiliarySlot())auxiliaryReturnCursor=previous;
+   focusAge=0;unavailable=false;uiFocusSelect(*this,previous);
+  }
+  if(key.touchOption>=0){
+   const unsigned option=unsigned(key.touchOption);
+   if(page==UiPage::VSRules&&cursor<5){
+    unsigned* values[]={&selection.vsClass,&selection.vsCpu,&selection.vsVehicles,&selection.vsCourses,&selection.vsItems};
+    constexpr unsigned counts[]={4,3,3,3,4};
+    if(option<counts[cursor])*values[cursor]=option;
+   }else if(page==UiPage::BattleRules&&cursor<4&&option<3){
+    unsigned* values[]={&selection.battleCpu,&selection.battleVehicles,&selection.battleCourses,&selection.battleItems};
+    *values[cursor]=option;
+   }
+   return UiAction::None;
+  }
+ }
  if(page==UiPage::Race){if(key.start)enter(UiPage::Pause);return UiAction::None;}
  if(page==UiPage::Pause&&(key.start||key.back)){enter(UiPage::Race);return UiAction::ResumeRace;}
  if(key.back){
@@ -252,8 +275,11 @@ UiAction MenuState::input(UiInput key){
   case UiPage::Settings:enter(UiPage::License);break;
   case UiPage::RecordsGeneral:case UiPage::RecordsFavorites:case UiPage::RecordsOther:enter(UiPage::LicenseSettings);break;
   case UiPage::EraseLicense:enter(UiPage::LicenseSettings);cursor=1;uiFocusReset(*this);break;
-  case UiPage::LicenseSettings:enter(UiPage::MainMenu);cursor=7;uiFocusReset(*this);break;
-  case UiPage::Mode:enter(UiPage::MainMenu);break;
+  case UiPage::LicenseSettings:
+   if(selection.skipMainMenu||licenseSettingsReturn==UiPage::License)enter(UiPage::License);
+   else{enter(UiPage::MainMenu);cursor=7;uiFocusReset(*this);}
+   break;
+  case UiPage::Mode:enter(selection.skipMainMenu?UiPage::License:UiPage::MainMenu);break;
   case UiPage::EngineClass:case UiPage::VSMode:case UiPage::BattleMode:enter(UiPage::Mode);break;
   case UiPage::Character:
    enter(selection.mode==UiMode::GrandPrix?UiPage::EngineClass:selection.mode==UiMode::VS?UiPage::VSMode:selection.mode==UiMode::Battle?UiPage::BattleMode:UiPage::Mode);break;
@@ -274,7 +300,14 @@ UiAction MenuState::input(UiInput key){
   }
   return UiAction::None;
  }
- if(key.switchType&&page==UiPage::EngineClass){
+ if(key.switchType&&page==UiPage::License){
+      if(cursor<licenseOccupied.size()&&licenseOccupied[cursor]){
+       selection.license=cursor;selection.skipMainMenu=licenseSkipMainMenu[cursor];
+   licenseSettingsReturn=UiPage::License;enter(UiPage::LicenseSettings);
+      }
+      return UiAction::None;
+     }
+     if(key.switchType&&page==UiPage::EngineClass){
   if(!mixedTypesUnlocked(0)&&!mixedTypesUnlocked(1))return UiAction::None;
   // GPClassSelect::OnStartPress (USA 80825168) uses one toggle for both
   // unlocked classes. The current highlighted class does not limit it.
@@ -282,10 +315,11 @@ UiAction MenuState::input(UiInput key){
   focusAge=0;unavailable=false;
   return UiAction::None;
  }
- if(page==UiPage::LicenseSettings&&cursor>=2&&cursor<5&&(key.left||key.right)){
+ if(page==UiPage::LicenseSettings&&cursor>=2&&cursor<LicenseSettingsRows&&(key.left||key.right)){
   if(cursor==2)selection.ledMode=(selection.ledMode+(key.left?3:1))%4;
   else if(cursor==3)selection.dynamicShadows=!selection.dynamicShadows;
-  else selection.ledBrightness=unsigned(std::clamp(int(selection.ledBrightness)+(key.left?-10:10),50,100));
+  else if(cursor==4)selection.ledBrightness=unsigned(std::clamp(int(selection.ledBrightness)+(key.left?-10:10),50,100));
+  else selection.skipMainMenu=!selection.skipMainMenu;
   focusAge=0;return UiAction::None;
  }
  if(rulePage()&&(key.left||key.right)&&cursor<ruleOkRow()){
@@ -298,6 +332,7 @@ UiAction MenuState::input(UiInput key){
   }
   if(cursor==5){
    unsigned i=0;while(i+1<std::size(UiVsRaceCounts)&&UiVsRaceCounts[i]!=selection.vsRaces)++i;
+   previousRaceCount=selection.vsRaces;raceCountSlideStart=age;raceCountSlideLeft=key.left;
    selection.vsRaces=UiVsRaceCounts[(i+std::size(UiVsRaceCounts)+(key.left?-1:1))%std::size(UiVsRaceCounts)];focusAge=0;return UiAction::None;
   }
   unsigned* values[]={&selection.vsClass,&selection.vsCpu,&selection.vsVehicles,&selection.vsCourses,&selection.vsItems,&selection.vsRaces};
@@ -340,8 +375,8 @@ UiAction MenuState::input(UiInput key){
  // Corner destinations are handled separately from the grid: never turn
  // a settings/help activation into a license choice or manual-drift selection.
  if(cursor==auxiliarySlot()){
-  if(page==UiPage::MainMenu)enter(UiPage::LicenseSettings);
-  else if(page==UiPage::Drift)enter(UiPage::DriftHelp);
+  if(page==UiPage::MainMenu){licenseSettingsReturn=UiPage::MainMenu;enter(UiPage::LicenseSettings);return UiAction::None;}
+  if(page==UiPage::Drift)enter(UiPage::DriftHelp);
   else if(page==UiPage::VSMode||page==UiPage::BattleMode){rulesReturn=page;enter(page==UiPage::BattleMode?UiPage::BattleRules:UiPage::VSRules);}
   else unavailable=true;
   return UiAction::None;
@@ -350,7 +385,9 @@ UiAction MenuState::input(UiInput key){
  case UiPage::Strap:enter(UiPage::Intro);break;
  case UiPage::Intro:enter(UiPage::Title);break;
  case UiPage::Title:enter(UiPage::License);if(titleLicense<4)cursor=titleLicense;uiFocusReset(*this);break;
- case UiPage::License:selection.license=cursor;enter(UiPage::MainMenu);break;
+ case UiPage::License:
+  if(cursor>=licenseOccupied.size()){unavailable=true;break;}
+  selection.license=cursor;selection.skipMainMenu=licenseOccupied[cursor]&&licenseSkipMainMenu[cursor];enter(UiPage::MainMenu);break;
  // Wii-only destinations remain explicit until their platform handling is
  // provided: GC rumble, WFC settings and Wii Channel installation.
  case UiPage::Settings:unavailable=true;break;
@@ -363,6 +400,7 @@ UiAction MenuState::input(UiInput key){
   else if(cursor==2)selection.ledMode=(selection.ledMode+1)%4;
   else if(cursor==3)selection.dynamicShadows=!selection.dynamicShadows;
   else if(cursor==4)selection.ledBrightness=selection.ledBrightness>=100?50:selection.ledBrightness+10;
+  else if(cursor==5)selection.skipMainMenu=!selection.skipMainMenu;
   break;
  case UiPage::EraseLicense:if(cursor==0){eraseLicenseRequest=int(selection.license);enter(UiPage::License);}else{enter(UiPage::LicenseSettings);cursor=1;uiFocusReset(*this);}break;
  case UiPage::MainMenu:if(cursor==0)enter(UiPage::Mode);else unavailable=true;break;

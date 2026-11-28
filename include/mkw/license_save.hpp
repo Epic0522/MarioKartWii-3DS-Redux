@@ -47,6 +47,13 @@ enum class LicenseLoad {Missing,Loaded,Damaged};
 LicenseLoad loadLicenseSaves(const char* directory,std::array<LicenseSave,4>& saves);
 LicenseLoad loadLicenseSave(const char* directory,unsigned slot,LicenseSave& save);
 bool writeLicenseSave(const char* directory,unsigned slot,const LicenseSave& save);
+bool writeLicenseOptions(const char* directory,unsigned slot,const LicenseSave& save);
+bool licenseOptionsChanged(const UiSelection& a,const UiSelection& b);
+void copyLicenseOptions(UiSelection& to,const UiSelection& from);
+inline void copyLicenseVsRules(UiSelection& to,const UiSelection& from){
+ to.vsClass=from.vsClass;to.vsCpu=from.vsCpu;to.vsVehicles=from.vsVehicles;
+ to.vsCourses=from.vsCourses;to.vsItems=from.vsItems;to.vsRaces=from.vsRaces;
+}
 enum class LicenseUnlockActivation {None,Ready,SaveFailed};
 // Call when entering the retail Unlock page, not when recording a race or
 // opening an unrelated menu. Only the displayed reward is consumed.

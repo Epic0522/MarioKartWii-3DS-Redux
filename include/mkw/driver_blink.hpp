@@ -8,7 +8,7 @@ class DriverBlink {
 public:
     using RandomDraw=unsigned(*)(unsigned);
     void bindRandom(RandomDraw draw){draw_=draw;}
-    void reset(uint32_t seed=1){timer_=10;frame_=0;playing_=false;state_=3;seed_=seed?seed:1;}
+    void reset(uint32_t seed=1){timer_=10;frame_=0;playing_=false;playingDuration_=0;state_=3;seed_=seed?seed:1;}
     void duration(unsigned frames){duration_=frames;}
     void step(unsigned state){
         if(state!=state_){
@@ -16,11 +16,17 @@ public:
             if(state==3||state==7)timer_=Wait[next()]+1;
         }
         const bool eligible=state==3||state==7;
-        if(playing_&&++frame_>=duration_)playing_=false;
+        if(playing_&&++frame_>=playingDuration_)playing_=false;
         if(!eligible)return;
         if(timer_==0){
             if(!playing_)timer_=Wait[next()];
-        }else if(--timer_==0&&duration_){frame_=0;playing_=true;}
+        }else if(--timer_==0&&duration_)play();
+    }
+    void play(){
+        // Existing demo callers request the original eight-frame wink.
+        playingDuration_=duration_?duration_:8;
+        frame_=0;
+        playing_=true;
     }
     bool playing()const{return playing_;}
     unsigned frame()const{return frame_;}
@@ -29,7 +35,7 @@ private:
     static constexpr std::array<unsigned,11> Wait{10,10,30,50,80,90,100,130,170,190,270};
     RandomDraw draw_=nullptr;
     uint64_t seed_=1;
-    unsigned timer_=10,frame_=0,duration_=0,state_=3;
+    unsigned timer_=10,frame_=0,duration_=0,playingDuration_=0,state_=3;
     bool playing_=false;
 };
 }

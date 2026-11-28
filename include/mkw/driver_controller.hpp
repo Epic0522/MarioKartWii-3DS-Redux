@@ -5,6 +5,7 @@
 #include <cstring>
 #include <mkw/math.hpp>
 #include <mkw/driver_motion_blend.hpp>
+#include <mkw/driver_blink.hpp>
 
 namespace mkw {
 // Presentation signals only. This class never changes simulation state.
@@ -19,12 +20,13 @@ struct DriverSignals {
     bool bike=false,wheelie=false,airborne=false,hopping=false;
     bool handleRelativeBike=false; // Retail axle/body type 1; excludes Quacker.
     bool accelerating=false,braking=false,countdown=false;
+    unsigned trickDirection=0,trickSurface=0; // Native queued Up/Down/Left/Right and ramp variant.
     int trickVariant=-1; // Optional authored sjump_a/b/c selection, 0..2.
     int finishType=0; // 0 first, 1 good, 2 bad; cutoff depends on field size.
     int itemThrowDirection=0; // Rising edge: +1 forward, -1 backward.
     bool ceremonyVictory=false; // Authored demo Eflag2, without the race finish delay.
     bool celebrate=false; // Rising edge: successful-hit fist pump (gut).
-    bool blink=false;     // Caller cadence, restored before the random wink change.
+    bool blink=false;     // Optional authored wink request for demo/legacy callers.
     bool hasLookTarget=false;
     float lookResponse=.7f;
     Vec3 lookTarget{};    // World position requested by the original item actor update.
@@ -65,28 +67,34 @@ inline int driverFinishType(unsigned rank,unsigned racers){
 // Source clip names, CHR0 durations, sweep centers and steering smoothing are
 // recovered. The priority policy, reverse/idle epsilon, deterministic trick
 // fallback and face selection are native adaptations; the original full
-// animation state machine / runtime limb IK have not been recovered.
+// animation state machine remains a separate native-parity task. Runtime
+// limb constraints are evaluated by DriverAnimation after this selection.
 class DriverController {
 public:
     enum Clip : unsigned {
         First,Back,Bad,Damage,Dash,DriftLeft,DriftRight,Drive,Good,Gut,
-        TrickA,TrickB,TrickC,ThrowBack,ThrowForward,ThrowForwardEnd,Wait,Wheelie,JumpStart,Jump,JumpEnd,BikeTrickStart,BikeTrickEnd,Count
+        TrickA,TrickB,TrickC,ThrowBack,ThrowForward,ThrowForwardEnd,Wait,Wheelie,JumpStart,Jump,JumpEnd,BikeTrickStart,BikeTrickEnd,SmallTrickA,SmallTrickB,SmallTrickC,Wait2,Count
     };
     inline static constexpr const char* names[Count]={
         "1st","back","bad","damage","dash","drift_l","drift_r","drive",
         "good","gut","sjump_a","sjump_b","sjump_c","throw_b","throw_f",
-        "throw_f_ed","wait","wheelie","jump_st","jump","jump_ed","sjump_st","sjump_ed"
+        "throw_f_ed","wait","wheelie","jump_st","jump","jump_ed","sjump_st","sjump_ed","sjump_sa","sjump_sb","sjump_sc","wait2"
     };
     void reset() {
+        blink_.reset(blinkSeed_);straightFrames_=0;alternateBikeTrick_=false;
         motionBlend_.reset();posePresent_=false;previousMotion_=Wait;lastBaseState_=7;
         steering_=0;steeringEnvelope_=1;previousBurnoutPitch_=0;active_=Wait;clipFrame_=0;
-        oneShot_=Count;oneShotFrame_=0;nextTrick_=0;blinkFrame_=8;
+        oneShot_=Count;oneShotFrame_=0;
         finishFrames_=0;finishMotionFrames_=0;previous_={};pendingTrick_=TrickA;airTrick_=false;jumpAirborne_=false;
     }
+    void setBlink(unsigned frames,unsigned seed){blink_.duration(frames);blinkSeed_=seed?seed:1;blink_.reset(blinkSeed_);}
     // Populate this from each character's CHR0 metadata after loading. Defaults
     // below are the original Mario Standard Kart M bank, not universal timings.
     void setDuration(const char* name,float frames) {
         if(!name||!std::isfinite(frames)||frames<1)return;
+        if(!std::strcmp(name,"sjump_la"))name="sjump_a";
+        else if(!std::strcmp(name,"sjump_lb"))name="sjump_b";
+        else if(!std::strcmp(name,"sjump_lc"))name="sjump_c";
         for(unsigned i=0;i<Count;++i)if(std::strcmp(names[i],name)==0)durations_[i]=frames;
     }
     DriverPose step(const DriverSignals& input) {
@@ -135,15 +143,20 @@ public:
             airTrick_=false;jumpAirborne_=false;
         }
         if(s.trick&&!previous_.trick) {
-            const unsigned variant=s.trickVariant>=0?unsigned(s.trickVariant)%3:nextTrick_++%3;
-            pendingTrick_=Clip(TrickA+variant);
+            // USA807c0ec0/0f00 use the queued input, not a round-robin.
+            const unsigned direction=s.trickDirection;
+            const unsigned variant=s.trickVariant>=0?unsigned(s.trickVariant)%3:
+                direction==2?2:(direction==3||direction==4)?1:0;
+            const bool small=s.bike&&(direction==0||s.trickSurface==0||alternateBikeTrick_)&&direction!=4;
+            pendingTrick_=Clip((small?SmallTrickA:TrickA)+variant);
+            alternateBikeTrick_=!alternateBikeTrick_;
             airTrick_=s.bike;
             startOneShot(s.bike?BikeTrickStart:pendingTrick_);
         } else if(s.itemThrowDirection!=0&&previous_.itemThrowDirection==0) {
             startOneShot(s.itemThrowDirection>0?ThrowForward:ThrowBack);
         } else if(s.celebrate&&!previous_.celebrate)startOneShot(Gut);
 
-        if(s.blink&&!previous_.blink)blinkFrame_=0;
+        straightFrames_=std::fabs(s.steering)>.2f?0:std::min(straightFrames_+1,21u);
 
         // Retail controller waits until its finish counter exceeds 60
         // (USA 807bdc9c..807bdcd4) before selecting the result motion.
@@ -176,33 +189,34 @@ public:
         else if(s.drift) {wanted=s.driftDirection>0?DriftLeft:DriftRight;parameterized=true;}
         else if(s.boost) {wanted=Dash;parameterized=true;}
         else if(s.countdown||(!s.accelerating&&std::fabs(s.speed)<0.05f))wanted=Wait;
+        else if(straightFrames_>20&&std::fabs(steering_)<.1f){wanted=Wait2;parameterized=true;}
         else {wanted=Drive;parameterized=true;}
 
         // 807c3108: base motions wait for the current blend to finish.
         // Event motions retain their existing priority; their source rates
         // below are separate from the base-state selector.
-        const bool base=retailState(wanted)<=10;
+        const bool base=retailState(wanted,s.bike)<=10;
         // Jump starts (807c1120/12a0) and landings (807c1730/1860)
         // also wait. Keep the pending one-shot at frame zero until accepted.
         const bool queuedJump=wanted==JumpStart||wanted==BikeTrickStart||wanted==JumpEnd||wanted==BikeTrickEnd;
         if(wanted!=active_&&(base||queuedJump)&&motionBlend_.active())wanted=active_;
         if(wanted!=active_){
-            const uint16_t state=retailState(wanted);
+            const uint16_t state=retailState(wanted,s.bike);
             float rate;
             if(state<=10){rate=driverBaseBlendRate(lastBaseState_,state,s.handleRelativeBike);lastBaseState_=state;}
             else if(wanted==Damage)rate=.07f; // 807bcd14 / 807c1d60
             else if(wanted==Jump)rate=.05f; // 807bda80
             else if(wanted==JumpStart)rate=active_==Jump?.05f:.1f; // 807c1174 versus 807c12e0
-            else if(wanted==TrickA||wanted==TrickB||wanted==TrickC)rate=.15f; // 807c0d24 / 807c1578
+            else if((wanted>=TrickA&&wanted<=TrickC)||(wanted>=SmallTrickA&&wanted<=SmallTrickC))rate=.15f; // 807c0d24 / 807c1578
             else if(wanted==BikeTrickStart)rate=.1f; // state 30 through 807c12e0
             else rate=.1f; // gut, throw and landing requests
             previousMotion_=active_;active_=wanted;clipFrame_=0;
             motionBlend_.start(rate,posePresent_);
         }
         motionBlend_.advance();posePresent_=true;
-        parameterized=wanted==Drive||wanted==Dash||wanted==Back||wanted==DriftLeft||wanted==DriftRight||wanted==Wheelie;
+        parameterized=wanted==Drive||wanted==Dash||wanted==Back||wanted==DriftLeft||wanted==DriftRight||wanted==Wheelie||wanted==Wait2;
         DriverPose pose;pose.clipName=names[wanted];
-        pose.state=retailState(wanted);pose.previousState=retailState(previousMotion_);
+        pose.state=retailState(wanted,s.bike);pose.previousState=retailState(previousMotion_,s.bike);
         pose.blendWeight=motionBlend_.weight();pose.transitioning=motionBlend_.active();
         // drive/back/dash/drift_l/drift_r are steering sweeps: authored keys
         // at 0 / 15 / 30, with neutral at 15. They are not 31-frame loops.
@@ -215,12 +229,16 @@ public:
         else pose.frame=clipFrame_;
         if(wanted==First||wanted==Good||wanted==Bad||wanted==Damage) {
             pose.faceName=names[wanted];pose.faceFrame=pose.frame;
-        } else if(blinkFrame_<8) {pose.faceName="wink";pose.faceFrame=float(blinkFrame_);}
+        }
+        constexpr unsigned faceStates[Count]={1,8,4,0,7,7,7,3,2,2,3,3,3,11,10,10,3,7,3,6,3,3,3,3,3,3,3};
+        blink_.step(faceStates[wanted]);
+        if(s.blink&&!previous_.blink)blink_.play();
+        if(!pose.faceName&&blink_.playing()){pose.faceName="wink";pose.faceFrame=float(blink_.frame());}
         // Retail FaceController (USA807b7fe4): drive/drift states 3/7
         // stop PAT(type3) and SRT(type2). left/right are special look-back
         // faces, not a response to ordinary steering input.
         ++clipFrame_;
-        if(blinkFrame_<8)++blinkFrame_;
+
         if(wanted==oneShot_ && ++oneShotFrame_>=durations_[oneShot_]) {
             if(oneShot_==BikeTrickStart)startOneShot(pendingTrick_);
             else if(oneShot_==ThrowForward)startOneShot(ThrowForwardEnd);
@@ -230,19 +248,21 @@ public:
         return pose;
     }
 private:
-    static uint16_t retailState(Clip c){
-        constexpr uint16_t states[Count]={8,6,10,26,1,2,3,0,9,20,31,32,33,23,21,22,7,4,29,40,27,30,28};
+    static uint16_t retailState(Clip c,bool bike){
+        if(bike&&c>=TrickA&&c<=TrickC)return uint16_t(34+c-TrickA);
+        constexpr uint16_t states[Count]={8,6,10,26,1,2,3,0,9,20,37,38,39,23,21,22,7,4,29,40,27,30,28,31,32,33,5};
         return states[c];
     }
+    DriverBlink blink_;unsigned blinkSeed_=1,straightFrames_=0;bool alternateBikeTrick_=false;
     DriverMotionBlend motionBlend_;
     bool posePresent_=false;
     Clip previousMotion_=Wait;
     uint16_t lastBaseState_=7;
     void startOneShot(Clip clip) {oneShot_=clip;oneShotFrame_=0;}
-    std::array<float,Count> durations_{{50,31,49,19,31,31,31,31,49,31,50,50,55,20,20,35,30,31,30,30,21,6,20}};
+    std::array<float,Count> durations_{{50,31,49,19,31,31,31,31,49,31,50,50,55,20,20,35,30,31,30,30,21,6,20,50,50,55,31}};
     float steering_=0,steeringEnvelope_=1,previousBurnoutPitch_=0,clipFrame_=0,oneShotFrame_=0;
     Clip active_=Wait,oneShot_=Count,pendingTrick_=TrickA;
-    unsigned nextTrick_=0,blinkFrame_=8,finishFrames_=0,finishMotionFrames_=0;
+    unsigned finishFrames_=0,finishMotionFrames_=0;
     bool airTrick_=false,jumpAirborne_=false;
     DriverSignals previous_{};
 };

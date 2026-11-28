@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cook the original per-vehicle/character look parameters, without changing assets."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import math
@@ -11,14 +12,16 @@ def f32(x): return struct.unpack('>f', struct.pack('>f', x))[0]
 def real(data, at): return struct.unpack_from('>f', data, at)[0]
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 
-def cook():
-    common = ROOT/'assets/common/DriverIKParam.bin'
+def cook(source=ROOT, output=None, receipt_path=None):
+    common = source/'assets/common/DriverIKParam.bin'
     data = common.read_bytes()
     assert struct.unpack_from('>III', data) == (33, 36, 42)
     assert len(data) == 0x10c + 36*42*33
-    garage = ROOT/'build/roster/models/garage.json'
+    garage = source/'build/roster/models/garage.json'
     choices = json.loads(garage.read_text())['choices']
-    display_path = ROOT/'assets/common/kartDriverDispParam.bin'
+    mii = source/'assets/mii-racers/audit.json'
+    choices += json.loads(mii.read_text())['choices']
+    display_path = source/'assets/common/kartDriverDispParam.bin'
     display = display_path.read_bytes()
     assert struct.unpack_from('>II', display) == (36, 48)
     parameters, entries, evidence = [], [], []
@@ -37,7 +40,7 @@ def cook():
             values += list(map(f32,(.2,.02,.8,.9)))
         else:
             stem = choice['prefix'].rstrip('_')
-            candidates = [ROOT/d/stem/'IKParam.ikp' for d in ('assets/vehicles', 'build/roster-work/vehicles')]
+            candidates = [source/d/stem/'IKParam.ikp' for d in ('assets/vehicles', 'build/roster-work/vehicles', 'assets/mii-racers')]
             fallback = next((p for p in candidates if p.is_file()), None)
             if fallback is None: raise ValueError('Missing original vehicle IKParam: '+stem)
             raw = fallback.read_bytes()
@@ -51,7 +54,7 @@ def cook():
         entries.append((character, vehicle, parameters.index(values), enabled))
         evidence.append({'character': character, 'vehicle': vehicle, 'values': values,
                          'vehicleResponseEnabled': enabled, 'responseEnableVector': vector,
-                         'fallback': str(fallback.relative_to(ROOT)) if fallback else None,
+                         'fallback': str(fallback.relative_to(source)) if fallback else None,
                          'fallbackSha256': digest(fallback) if fallback else None})
     entries.sort()
     if len({e[:2] for e in entries}) != len(entries): raise ValueError('Duplicate garage pair')
@@ -73,11 +76,18 @@ def cook():
             '        result.headYawScale=p[4];result.headPitchScale=p[5];result.spineYawScale=p[6];result.rootYawScale=p[7];',
             '        for(unsigned i=0;i<14;++i)result.vehicleResponse[i]=p[8+i];',
             '        return true;', '    }', '    return false;', '}', '}']
-    header = ROOT/'include/mkw/driver_look_data.hpp'
+    header = output or ROOT/'include/mkw/driver_look_data.hpp'
     header.write_text('\n'.join(out)+'\n')
     receipt = {'sourceSha256': digest(common), 'displaySha256': digest(display_path), 'garageSha256': digest(garage),
                'headerSha256': digest(header), 'entries': evidence}
-    (ROOT/'build/driver-look.json').write_text(json.dumps(receipt, indent=2)+'\n')
+    receipt['miiGarageSha256'] = digest(mii)
+    (receipt_path or ROOT/'build/driver-look.json').write_text(json.dumps(receipt, indent=2)+'\n')
     print(f'Cooked {len(entries)} original combinations, {len(parameters)} unique parameter rows')
 
-if __name__ == '__main__': cook()
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--receipt', type=Path)
+    args = parser.parse_args()
+    cook(args.source_root, args.output, args.receipt)

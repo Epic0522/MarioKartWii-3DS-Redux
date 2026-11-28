@@ -151,3 +151,4 @@ CFL_Res.dat
 
 # Current maintainer-supplied banner audio.
 !/tools/release/artwork/banneraudio.wav
+/include/mkw/driver_limb_data.hpp

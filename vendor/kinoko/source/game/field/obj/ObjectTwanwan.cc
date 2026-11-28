@@ -42,6 +42,10 @@ void ObjectTwanwan::step(u32 timer){
         m_target=mix(m_target,target,.05f);
     }
     if(m_age>=m_fallStart){if(m_age==m_fallStart)cueSound(0x23a,SoundCall::Start);move();cueSound(0x237,SoundCall::Hold);}
+    if(m_age<=m_fallStart){
+        cueDriverLook(2200.f,90,30,m_forward*10.f);
+        cueDriverLook(3500.f,180,60,m_forward*75.f);
+    }
     ++m_age;
 }
 void ObjectTwanwan::calc(){

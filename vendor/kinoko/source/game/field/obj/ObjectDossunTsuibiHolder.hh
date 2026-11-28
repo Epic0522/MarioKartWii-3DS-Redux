@@ -42,9 +42,11 @@ private:
         if (--m_stillTimer == 0) {
             m_state = State::Forward;
             m_movingSideways = false;
+            cueForwardLook();
         }
     }
 
+    void cueForwardLook();
     void calcForward();
     void calcStartStomp();
     void calcStomp();

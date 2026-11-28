@@ -31,6 +31,10 @@ namespace Kinoko::Field {
 
 /// @addr{0x8082A2B4}
 void ObjectDirector::init() {
+    m_sceneFrame = 0;
+    m_driverLookGeneration=++s_driverLookGeneration;
+    m_driverLooks.clear();
+    m_driverLooks.reserve(MAX_UNIT_COUNT*3);
     for (auto *&obj : m_objects) {
         obj->init();
         obj->calcModel();
@@ -41,6 +45,7 @@ void ObjectDirector::init() {
 
 /// @addr{0x8082A8F4}
 void ObjectDirector::calc() {
+    m_driverLooks.clear();
     for (auto *&obj : m_calcObjects) {
         obj->calc();
     }
@@ -50,6 +55,7 @@ void ObjectDirector::calc() {
     }
 
     ObjectDrivableDirector::Instance()->calc();
+    ++m_sceneFrame;
 }
 
 /// @addr{0x8082B0E8}

@@ -83,6 +83,9 @@ public:
     // pending no-bounce output while using the same course/drivable KCL path.
     bool checkCameraSphere(f32 radius, const EGG::Vector3f &pos,
             const EGG::Vector3f &prevPos, EGG::Vector3f &push, bool &wall);
+    // Driver node callback, USA807c87bc. Preserve the completed physics pass.
+    bool checkDriverFootSphere(f32 radius,const EGG::Vector3f &pos,
+            const EGG::Vector3f &prevPos,EGG::Vector3f &push,EGG::Vector3f &normal);
 
     void resetCollisionEntries(KCLTypeMask *ptr);
     void pushCollisionEntry(f32 dist, KCLTypeMask *typeMask, KCLTypeMask kclTypeBit,

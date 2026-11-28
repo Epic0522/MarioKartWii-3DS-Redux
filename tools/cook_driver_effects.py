@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preserve original animated driver-effect roots in build-local DSKM8 banks with driver look subtrees."""
+"""Cook original driver roots, look subtrees and limb envelopes into DSKM9."""
 import argparse, concurrent.futures, hashlib, json, subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -17,11 +17,11 @@ def cook(output,jobs=6):
         bank=models/(choice['prefix']+'driver.dskm')
         result=subprocess.run(['node',str(ROOT/'build/export_driver.mjs'),str(source),str(bank),'model'],check=True,capture_output=True,text=True)
         b=bank.read_bytes()
-        if b[:4]!=b'DSKM' or int.from_bytes(b[4:8],'little') not in (5,6,7,8):raise ValueError('Missing original effect root: '+stem)
+        if b[:4]!=b'DSKM' or int.from_bytes(b[4:8],'little')!=9:raise ValueError('Missing original driver limb metadata: '+stem)
         metadata=json.loads(result.stdout)
         return {'path':bank.relative_to(output).as_posix(),'source':str(source.relative_to(ROOT)),'sourceSha256':sha(source),'sha256':sha(bank),'bytes':len(b),'rootSlot':int.from_bytes(b[28:32],'little',signed=True),'paletteCount':metadata['palette'],'formatVersion':int.from_bytes(b[4:8],'little')}
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:files=list(pool.map(one,choices))
-    receipt={'version':1,'garageSha256':sha(garage),'exporterSha256':sha(ROOT/'tools/export_driver.ts'),'files':files}
+    receipt={'version':1,'garageSha256':sha(garage),'exporterSha256':sha(ROOT/'tools/export_driver.ts'),'limbExporterSha256':sha(ROOT/'tools/driver_limbs.ts'),'files':files}
     (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print('Cooked %d driver-effect banks; %d use existing palettes; %d preserve separate root tracks'%(len(files),sum(f['rootSlot']>=0 for f in files),sum(f['rootSlot']<0 for f in files)))
 if __name__=='__main__':

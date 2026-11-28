@@ -13,6 +13,10 @@ bool hasPlayerReceiver(const Model* const* models,unsigned count,Vec3 origin,Vec
  const float ceiling=visibleTop?std::max(start.y,origin.y+topLimit):start.y;
  float nearest=1920.f,opacityDistance=128.f;bool eligible=false,opacityIsRoad=false;
  auto covers=[&](Vec3 lo,Vec3 hi){return start.x>=lo.x&&start.x<=hi.x&&start.z>=lo.z&&start.z<=hi.z&&hi.y>=start.y-nearest&&lo.y<=ceiling;};
+ auto coversColumn=[&](const Bounds& bounds){
+  const float pad=1.e-5f*(std::fabs(start.x)+std::fabs(start.z)+std::fabs(bounds.minimum.x)+std::fabs(bounds.maximum.x)+std::fabs(bounds.minimum.z)+std::fabs(bounds.maximum.z)+1.f);
+  return start.x>=bounds.minimum.x-pad&&start.x<=bounds.maximum.x+pad&&start.z>=bounds.minimum.z-pad&&start.z<=bounds.maximum.z+pad;
+ };
  for(unsigned i=0;i<count;++i){
   const auto& model=*models[i];if(!covers(model.minimum,model.maximum))continue;
   for(unsigned j=0;j<model.visibility.size();++j){
@@ -25,17 +29,15 @@ bool hasPlayerReceiver(const Model* const* models,unsigned count,Vec3 origin,Vec
    // the fallback just because it is tied with / above the road triangle.
    if(!playerShadow::receives(sub.flags)&&
       (sub.lighting&(retail::CoplanarLayer|retail::RaisedRoadLayer)))continue;
-   for(const auto& block:model.visibility[j].blocks){
-    if(!covers(block.bounds.minimum,block.bounds.maximum))continue;
-    for(unsigned n=block.indices.first;n+2<block.indices.first+block.indices.count;n+=3){
+   auto triangle=[&](unsigned n){
      const Vec3 a=model.vertices[model.indices[n]].position;
      const Vec3 b=model.vertices[model.indices[n+1]].position;
      const Vec3 c=model.vertices[model.indices[n+2]].position;
      const Vec3 ab=b-a,ac=c-a;
-     const float det=ab.x*ac.z-ab.z*ac.x;if(std::fabs(det)<1e-5f)continue;
+     const float det=ab.x*ac.z-ab.z*ac.x;if(std::fabs(det)<1e-5f)return;
      const float x=start.x-a.x,z=start.z-a.z;
      const float u=(x*ac.z-z*ac.x)/det,v=(ab.x*z-ab.z*x)/det;
-     if(u<0||v<0||u+v>1)continue;
+     if(u<0||v<0||u+v>1)return;
      const float y=a.y+u*ab.y+v*ac.y;
      if(visibleTop&&y<=ceiling&&playerShadow::receives(sub.flags))*visibleTop=std::max(*visibleTop,y);
      // Alpha lookup tolerates the same small mesh/KCL height offsets as
@@ -53,41 +55,140 @@ bool hasPlayerReceiver(const Model* const* models,unsigned count,Vec3 origin,Vec
      if(distance>=0&&(distance<nearest||(roadFade&&distance<=nearest+.1f))){nearest=distance;eligible=roadFade||playerShadow::receives(sub.flags);
       ground={start.x,start.y-distance,start.z};normal=normalized(cross(ab,ac));
       if(normal.y<0)normal=-normal;}
+   };
+   if(model.supportOrder.size()==model.indexCount/3&&model.contactVisibility.size()==model.visibility.size()){
+    // Spatial selection narrows the ray first. Sorting source offsets retains
+    // the authored same-height, alpha and parent-block traversal decisions.
+    static thread_local std::vector<uint32_t> candidates;
+    candidates.clear();
+    visitVisibilityBlocks(model.contactVisibility[j],coversColumn,[&](const VisibilityBlock& block){
+     for(unsigned at=block.indices.first;at<block.indices.first+block.indices.count;at+=3)
+      candidates.push_back(model.supportOrder[at/3]);
+    });
+    std::sort(candidates.begin(),candidates.end());
+    unsigned parent=~0u;bool accepted=false;
+    for(unsigned n:candidates){
+     const unsigned next=(n-sub.first)/384;
+     if(next!=parent){
+      parent=next;const auto& block=model.visibility[j].blocks[parent];
+      accepted=covers(block.bounds.minimum,block.bounds.maximum);
+     }
+     if(accepted)triangle(n);
+    }
+   }else{
+    for(const auto& block:model.visibility[j].blocks){
+     if(!covers(block.bounds.minimum,block.bounds.maximum))continue;
+     for(unsigned n=block.indices.first;n+2<block.indices.first+block.indices.count;n+=3)triangle(n);
     }
    }
   }
  }
  return eligible;
 }
+// Ease only the already filtered coverage. Keep premultiplied depth, receiver
+// clipping and the original opacity of fully covered texels in the alpha lane.
+void shadowEdgeCoverage(C3D_TexEnv* stage){
+ C3D_TexEnvSrc(stage,C3D_RGB,GPU_TEXTURE0,GPU_TEXTURE0,GPU_TEXTURE0);
+ C3D_TexEnvOpRgb(stage,GPU_TEVOP_RGB_SRC_ALPHA,GPU_TEVOP_RGB_ONE_MINUS_SRC_ALPHA,GPU_TEVOP_RGB_SRC_ALPHA);
+ C3D_TexEnvFunc(stage,C3D_RGB,GPU_MULTIPLY_ADD); // a + a * (1 - a)
+}
+
+void freeShadowTarget(C3D_Tex& texture,C3D_RenderTarget*& target){
+ if(target)C3D_RenderTargetDelete(target);
+ target=nullptr;
+ if(texture.data)C3D_TexDelete(&texture);
+ texture={};
+}
+
+bool initShadowTarget(C3D_Tex& texture,C3D_RenderTarget*& target,unsigned size,bool depth){
+ if(!C3D_TexInitVRAM(&texture,size,size,GPU_RGBA8))return false;
+ target=C3D_RenderTargetCreateFromTex(&texture,GPU_TEXFACE_2D,0,
+     depth?C3D_DEPTHTYPE(GPU_RB_DEPTH16):C3D_DEPTHTYPE(-1));
+ if(!target){freeShadowTarget(texture,target);return false;}
+ C3D_TexSetFilter(&texture,GPU_LINEAR,GPU_LINEAR);
+ C3D_TexSetWrap(&texture,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+ texture.border=0;
+ // The filter always leaves this border untouched. Clear it once at load.
+ if(!depth)C3D_RenderTargetClear(target,C3D_CLEAR_COLOR,0,0);
+ return true;
+}
+}
+
+void Renderer::filterShadowCapture(C3D_Tex& source,C3D_RenderTarget* destination){
+ // Filter light depth times coverage and coverage together, so a soft fringe
+ // cannot sample a fictitious depth from the transparent part of the map.
+ // Keep a strong centered sample, with two lighter offsets contributing
+ // the soft fringe. The half-size resolve adds a symmetric bilinear footprint
+ // and is shared by the stereo eyes and intro's lower view.
+ C3D_FrameDrawOn(destination);
+ C3D_SetScissor(GPU_SCISSOR_NORMAL,1,1,destination->frameBuf.width-1,destination->frameBuf.height-1);
+ C3D_Mtx projection,identity;
+ Mtx_Ortho(&projection,0,1,0,240,-1,1,false);
+ Mtx_Identity(&identity);
+ C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,projectionLoc_,&projection);
+ C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,modelViewLoc_,&identity);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,skinnedLoc_,false);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,skinnedNormalsLoc_,false);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,playerShadowProjectLoc_,true);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,environmentTexture2Loc_,true);
+ const float offset=(source.width==playerShadow::Size?1.18f:.65f)/float(source.width);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,envRowLoc_[0],1,0,0,offset);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,envRowLoc_[1],0,1.f/240.f,0,offset);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,envRowLoc_[2],0,0,0,1);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,uv1RowLoc_[0],1,0,0,-offset);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,uv1RowLoc_[1],0,1.f/240.f,0,-offset);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,shadowReceiverFadeLoc_,1,0,0,0);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,normalRowLoc_[0],1,0,0,0);
+ C3D_FVUnifSet(GPU_VERTEX_SHADER,normalRowLoc_[1],0,1.f/240.f,0,0);
+
+ C3D_AlphaTest(false,GPU_ALWAYS,0);
+ C3D_DepthTest(false,GPU_ALWAYS,GPU_WRITE_COLOR);
+ C3D_TexEnvBufUpdate(C3D_Both,0);
+ for(unsigned i=0;i<6;++i)C3D_TexEnvInit(C3D_GetTexEnv(i));
+ auto* pair=C3D_GetTexEnv(0);
+ C3D_TexEnvColor(pair,0x80808080u);
+ C3D_TexEnvSrc(pair,C3D_Both,GPU_TEXTURE0,GPU_TEXTURE1,GPU_CONSTANT);
+ C3D_TexEnvFunc(pair,C3D_Both,GPU_INTERPOLATE);
+ auto* mean=C3D_GetTexEnv(1);
+ C3D_TexEnvColor(mean,0x66666666u);
+ C3D_TexEnvSrc(mean,C3D_Both,GPU_PREVIOUS,GPU_TEXTURE2,GPU_CONSTANT);
+ C3D_TexEnvFunc(mean,C3D_Both,GPU_INTERPOLATE);
+ for(unsigned i=0;i<3;++i)C3D_TexBind(i,&source);
+ auto* a=C3D_GetAttrInfo();AttrInfo_Init(a);
+ AttrInfo_AddLoader(a,0,GPU_FLOAT,3);AttrInfo_AddLoader(a,1,GPU_FLOAT,3);
+ AttrInfo_AddLoader(a,2,GPU_FLOAT,4);AttrInfo_AddLoader(a,3,GPU_UNSIGNED_BYTE,4);
+ auto* buf=C3D_GetBufInfo();BufInfo_Init(buf);
+ BufInfo_Add(buf,overlay_+2*kOverlayCapacity,sizeof(Vertex),4,0x3210);
+ C3D_DrawArrays(GPU_TRIANGLES,0,6);stats_.triangles+=2;++stats_.drawCalls;
+ for(unsigned i=0;i<3;++i)C3D_TexBind(i,nullptr);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,playerShadowProjectLoc_,false);
+ C3D_BoolUnifSet(GPU_VERTEX_SHADER,environmentTexture2Loc_,false);
 }
 
 bool Renderer::configurePlayerShadow(bool enabled){
  if(enabled&&playerShadowTarget_)return true;
  waitForGpu();
  if(!enabled){
-  if(actorShadowTarget_)C3D_RenderTargetDelete(actorShadowTarget_);
-  actorShadowTarget_=nullptr;
-  if(actorShadowTex_.data)C3D_TexDelete(&actorShadowTex_);
-  actorShadowTex_={};
-  if(playerShadowTarget_)C3D_RenderTargetDelete(playerShadowTarget_);
-  playerShadowTarget_=nullptr;playerShadowRoadOpacity_=1.f;
+  linearFree(shadowIndices_);shadowIndices_=nullptr;shadowIndexUsed_=0;
+  freeShadowTarget(actorShadowTex_,actorShadowTarget_);
+  freeShadowTarget(playerShadowTex_,playerShadowTarget_);
+  freeShadowTarget(shadowCaptureTex_,shadowCaptureTarget_);
+  playerShadowRoadOpacity_=1.f;
   playerShadowReceiver_=playerShadowBuried_=false;
   playerShadowBuriedEnter_=playerShadowBuriedExit_=0;
   playerShadowGround_=playerShadowLastOrigin_={};playerShadowGroundNormal_={0,1,0};
-  if(playerShadowTex_.data)C3D_TexDelete(&playerShadowTex_);
-  playerShadowTex_={};
   if(playerShadowClipTex_.data)C3D_TexDelete(&playerShadowClipTex_);
   playerShadowClipTex_={};playerContactTex_.reset();playerShadowDepthTex_.reset();playerShadowFadeTex_.reset();return true;
  }
- if(!C3D_TexInitVRAM(&playerShadowTex_,playerShadow::Size,playerShadow::Size,GPU_RGBA8))return false;
- playerShadowTarget_=C3D_RenderTargetCreateFromTex(&playerShadowTex_,GPU_TEXFACE_2D,0,GPU_RB_DEPTH16);
- if(!playerShadowTarget_){C3D_TexDelete(&playerShadowTex_);playerShadowTex_={};return false;}
- C3D_TexSetFilter(&playerShadowTex_,GPU_LINEAR,GPU_LINEAR);
- C3D_TexSetWrap(&playerShadowTex_,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
- playerShadowTex_.border=0;
+ const unsigned size=playerShadow::Size;
+ initShadowTarget(shadowCaptureTex_,shadowCaptureTarget_,size,true);
+ if(!initShadowTarget(playerShadowTex_,playerShadowTarget_,
+                      shadowCaptureTarget_?size/2:size,!shadowCaptureTarget_)){
+  freeShadowTarget(shadowCaptureTex_,shadowCaptureTarget_);
+  if(!initShadowTarget(playerShadowTex_,playerShadowTarget_,size,true))return false;
+ }
  if(!C3D_TexInit(&playerShadowClipTex_,8,8,GPU_RGBA8)){
-  C3D_RenderTargetDelete(playerShadowTarget_);playerShadowTarget_=nullptr;
-  C3D_TexDelete(&playerShadowTex_);playerShadowTex_={};return false;
+  configurePlayerShadow(false);return false;
  }
  // Range coverage also supplies the accepted 112/255 shadow opacity.
  std::memset(playerShadowClipTex_.data,112,8*8*4);
@@ -131,13 +232,11 @@ bool Renderer::configurePlayerShadow(bool enabled){
  }
  // If the optional decal allocation fails, the accepted dynamic shadow stays.
  if(!playerContactTex_.ready)playerContactTex_.initRgba8(32,32,pixels.data(),pixels.size());
+ if(!shadowIndices_)shadowIndices_=static_cast<uint16_t*>(linearAlloc(ShadowIndexCapacity*sizeof(uint16_t)));
  // A separate capture preserves the player's texture for the second eye.
  // Optional allocation failure keeps the original Lakitu volume available.
- if(C3D_TexInitVRAM(&actorShadowTex_,playerShadow::Size,playerShadow::Size,GPU_RGBA8)){
-  actorShadowTarget_=C3D_RenderTargetCreateFromTex(&actorShadowTex_,GPU_TEXFACE_2D,0,GPU_RB_DEPTH16);
-  if(!actorShadowTarget_){C3D_TexDelete(&actorShadowTex_);actorShadowTex_={};}
-  else {C3D_TexSetFilter(&actorShadowTex_,GPU_LINEAR,GPU_LINEAR);C3D_TexSetWrap(&actorShadowTex_,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);actorShadowTex_.border=0;}
- }
+ initShadowTarget(actorShadowTex_,actorShadowTarget_,
+                  shadowCaptureTarget_?size/2:size,!shadowCaptureTarget_);
  return true;
 }
 void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const Model* const* receivers,unsigned receiverCount,Vec3 origin,Vec3 lightDirection,float scale,const ShadowVolume* fallback,const ShadowReceiver* objects,unsigned objectCount,bool actor){
@@ -246,8 +345,9 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
   // Premultiplied light depth: empty pixels have zero depth AND coverage.
   // Compare receiverDepth*coverage against storedDepth, never interpolate
   // a fictitious far-plane depth into a thin tire's silhouette.
-  C3D_RenderTargetClear(playerShadowTarget_,C3D_CLEAR_ALL,0,0);
-  C3D_FrameDrawOn(playerShadowTarget_);C3D_SetViewport(0,0,playerShadow::Size,playerShadow::Size);
+  auto* captureTarget=shadowCaptureTarget_?shadowCaptureTarget_:playerShadowTarget_;
+  C3D_RenderTargetClear(captureTarget,C3D_CLEAR_ALL,0,0);
+  C3D_FrameDrawOn(captureTarget);C3D_SetViewport(0,0,playerShadow::Size,playerShadow::Size);
   C3D_BoolUnifSet(GPU_VERTEX_SHADER,shadowCaptureLoc_,true);
   C3D_FVUnifSet(GPU_VERTEX_SHADER,shadowDepthLoc_,0,0,-1.f/depthSpan,.5f-1600.f/depthSpan);
   // Light-depth at the intersection of this vertex's projection ray and
@@ -279,6 +379,19 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
   C3D_BoolUnifSet(GPU_VERTEX_SHADER,retailBoolLoc_,false);
   C3D_BoolUnifSet(GPU_VERTEX_SHADER,diffuseLightingLoc_,false);
   C3D_FVUnifSet(GPU_VERTEX_SHADER,lightLoc_,1,1,1,1);
+  for(unsigned stage=0;stage<6;++stage)C3D_TexEnvInit(C3D_GetTexEnv(stage));
+  auto setCutout=[](bool enabled){
+   auto* e=C3D_GetTexEnv(0);C3D_TexEnvInit(e);C3D_TexEnvColor(e,0xff000000u);
+   C3D_TexEnvSrc(e,C3D_Alpha,enabled?GPU_TEXTURE0:GPU_CONSTANT);
+   C3D_TexEnvFunc(e,C3D_Alpha,GPU_REPLACE);
+   C3D_AlphaTest(enabled,GPU_GREATER,127);
+   if(enabled){
+    C3D_TexEnvSrc(e,C3D_RGB,GPU_PRIMARY_COLOR,GPU_TEXTURE0);
+    C3D_TexEnvOpRgb(e,GPU_TEVOP_RGB_SRC_COLOR,GPU_TEVOP_RGB_SRC_ALPHA);
+    C3D_TexEnvFunc(e,C3D_RGB,GPU_MODULATE);
+   }else C3D_TexEnvSrc(e,C3D_RGB,GPU_PRIMARY_COLOR);
+  };
+  bool wasCutout=false;setCutout(false);
   // AO is projected separately along each wheel's support normal. It must
   // not enter the sunlight capture, where curved receivers stretch it.
   for(unsigned i=0;i<count;++i){
@@ -296,24 +409,16 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
     const unsigned first=c.count?std::max<unsigned>(s.first,c.first):s.first;
     const unsigned end=c.count?std::min<unsigned>(s.first+s.count,c.first+c.count):s.first+s.count;
     if(end<=first)continue;
-    for(unsigned stage=0;stage<6;++stage)C3D_TexEnvInit(C3D_GetTexEnv(stage));
-    auto* e=C3D_GetTexEnv(0);C3D_TexEnvColor(e,0xff000000u);
-    C3D_TexEnvSrc(e,C3D_RGB,GPU_PRIMARY_COLOR);C3D_TexEnvFunc(e,C3D_RGB,GPU_REPLACE);
     const bool cutout=(s.flags&1)&&s.texture>=0;
-    C3D_TexEnvSrc(e,C3D_Alpha,cutout?GPU_TEXTURE0:GPU_CONSTANT);C3D_TexEnvFunc(e,C3D_Alpha,GPU_REPLACE);
-    C3D_AlphaTest(cutout,GPU_GREATER,127);
-    if(cutout){
-     C3D_TexBind(0,model.textures[s.texture]->sampledGpu());
-     C3D_TexEnvSrc(e,C3D_RGB,GPU_PRIMARY_COLOR,GPU_TEXTURE0);
-     C3D_TexEnvOpRgb(e,GPU_TEVOP_RGB_SRC_COLOR,GPU_TEVOP_RGB_SRC_ALPHA);
-     C3D_TexEnvFunc(e,C3D_RGB,GPU_MODULATE);
-    }
+    if(cutout!=wasCutout){setCutout(cutout);wasCutout=cutout;}
+    if(cutout)C3D_TexBind(0,model.textures[s.texture]->sampledGpu());
     C3D_DrawElements(GPU_TRIANGLES,end-first,C3D_UNSIGNED_SHORT,model.indices+first);
     stats_.triangles+=(end-first)/3;++stats_.drawCalls;
    }
   }
+  C3D_BoolUnifSet(GPU_VERTEX_SHADER,shadowCaptureLoc_,false);
+  if(shadowCaptureTarget_)filterShadowCapture(shadowCaptureTex_,playerShadowTarget_);
  }
- C3D_BoolUnifSet(GPU_VERTEX_SHADER,shadowCaptureLoc_,false);
  // The original scene's depth/stencil stays intact across the auxiliary pass.
  auto* target=bottomWorldPass_?bottomTarget_:(bloomFrame_||stadiumFrame_)?sceneTarget_:topTarget();
  C3D_FrameDrawOn(target);
@@ -377,7 +482,7 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
  const ClipFrustum receiverView(cameraRows);
  // Render-thread scratch: reuse capacity, rebuild for each projection/eye.
  // Never reuse model pointers or visibility decisions across frames.
- struct ReceiverRun {const Model* model;unsigned sub;IndexRange range;bool fade;};
+ struct ReceiverRun {const Model* model;unsigned sub;IndexRange range;bool fade;const uint16_t* packed=nullptr;};
  static std::vector<ReceiverRun> receiverRuns;
  bool receiversPrepared=false,contactPass=false;
  const float viewDeterminant=view_.r[0].x*(view_.r[1].y*view_.r[2].z-view_.r[1].z*view_.r[2].y)
@@ -393,14 +498,16 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
     for(unsigned j=0;j<model.visibility.size();++j){
      const auto& sub=model.submeshes[j];
      if(!(sub.lighting&rainbowShadow::Flag)&&!playerShadow::receives(sub.flags))continue;
-     const auto& vis=contactPass&&model.contactIndices?model.contactCoarseVisibility[j]:model.visibility[j];
+     const auto& vis=model.contactIndices?model.contactCoarseVisibility[j]:model.visibility[j];
      const unsigned lightMask=shadowFrustum.remainingPlanes(vis.bounds),viewMask=receiverView.remainingPlanes(vis.bounds);
      if(lightMask==ClipFrustum::Outside||viewMask==ClipFrustum::Outside)continue;
      IndexRange run{};
      auto submit=[&](){if(run.count){receiverRuns.push_back({&model,j,run,fade});run={};}};
-     for(const auto& block:vis.blocks){
-      if(!playerShadow::intersects(block.bounds.minimum,block.bounds.maximum,origin,radius)||
-         !shadowFrustum.intersects(block.bounds,lightMask)||!receiverView.intersects(block.bounds,viewMask)){submit();continue;}
+     const auto accepts=[&](const Bounds& bounds){
+      return (model.contactIndices||playerShadow::intersects(bounds.minimum,bounds.maximum,origin,radius))&&
+          shadowFrustum.intersects(bounds,lightMask)&&receiverView.intersects(bounds,viewMask);
+     };
+     visitVisibilityBlocks(vis,accepts,[&](const VisibilityBlock& block){
       auto append=[&](IndexRange indices){
        if(run.count&&run.first+run.count!=indices.first)submit();
        if(!run.count)run.first=indices.first;
@@ -408,7 +515,7 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
       };
       // Keep coarse rejection, then inspect only its eight immutable children.
       // A wheel must not transform 128 road triangles for a tiny footprint.
-      if(contactPass&&model.contactVisibility.size()==model.visibility.size()){
+      if(model.contactIndices&&model.contactVisibility.size()==model.visibility.size()){
        const auto& fine=model.contactVisibility[j].blocks;
        const unsigned first=(block.indices.first-sub.first)/48;
        const unsigned end=std::min<unsigned>(fine.size(),first+(block.indices.count+47)/48);
@@ -416,13 +523,39 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
        const unsigned childView=receiverView.remainingPlanes(block.bounds);
        for(unsigned k=first;k<end;++k){
         if(!shadowFrustum.intersects(fine[k].bounds,childLight)||!receiverView.intersects(fine[k].bounds,childView)){submit();continue;}
-        append(fine[k].indices);
+        const unsigned triangleLight=shadowFrustum.remainingPlanes(fine[k].bounds);
+        const unsigned triangleView=receiverView.remainingPlanes(fine[k].bounds);
+        if(!triangleLight&&!triangleView){append(fine[k].indices);continue;}
+        const auto* ids=model.contactIndices;
+        for(unsigned at=fine[k].indices.first;at<fine[k].indices.first+fine[k].indices.count;at+=3){
+         Bounds bounds{model.vertices[ids[at]].position,model.vertices[ids[at]].position};
+         bounds.include(model.vertices[ids[at+1]].position);bounds.include(model.vertices[ids[at+2]].position);
+         if(!shadowFrustum.intersects(bounds,triangleLight)||!receiverView.intersects(bounds,triangleView)){submit();continue;}
+         append({at,3});
+        }
        }
       }else append(block.indices);
-     }
+     });
      submit();
     }
    }
+   // Concatenate only already selected indices. Keep material order and exact
+   // triangle order, without reintroducing the gaps rejected above.
+   const unsigned packedStart=(shadowIndexUsed_+15u)&~15u;
+   unsigned used=packedStart,out=0;
+   for(unsigned first=0;first<receiverRuns.size();){
+    unsigned end=first+1,total=receiverRuns[first].range.count;
+    while(end<receiverRuns.size()&&receiverRuns[end].model==receiverRuns[first].model&&receiverRuns[end].sub==receiverRuns[first].sub){total+=receiverRuns[end].range.count;++end;}
+    if(shadowIndices_&&end-first>1&&used<=ShadowIndexCapacity&&total<=ShadowIndexCapacity-used){
+     const auto head=receiverRuns[first];const auto* ids=head.model->contactIndices?head.model->contactIndices:head.model->indices;
+     auto* dest=shadowIndices_+used;unsigned offset=0;
+     for(unsigned i=first;i<end;++i){const auto range=receiverRuns[i].range;std::memcpy(dest+offset,ids+range.first,range.count*sizeof(uint16_t));offset+=range.count;}
+     receiverRuns[out++]={head.model,head.sub,{0,total},head.fade,dest};used+=total;
+    }else for(unsigned i=first;i<end;++i)receiverRuns[out++]=receiverRuns[i];
+    first=end;
+   }
+   receiverRuns.resize(out);
+   if(used>packedStart){flushGpuData(shadowIndices_+packedStart,(used-packedStart)*sizeof(uint16_t));shadowIndexUsed_=used;}
    receiversPrepared=true;
   }
   const Model* bound=nullptr;unsigned boundSub=~0u;
@@ -439,7 +572,7 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
     C3D_DepthMap(true,-1,playerShadow::receiverBias(sub.lighting)+playerShadow::ReceiverReplayBias);
     boundSub=run.sub;
    }
-   C3D_DrawElements(GPU_TRIANGLES,run.range.count,C3D_UNSIGNED_SHORT,(contactPass&&model.contactIndices?model.contactIndices:model.indices)+run.range.first);
+   C3D_DrawElements(GPU_TRIANGLES,run.range.count,C3D_UNSIGNED_SHORT,run.packed?run.packed:(model.contactIndices?model.contactIndices:model.indices)+run.range.first);
    stats_.triangles+=run.range.count/3;++stats_.drawCalls;
   }
  };
@@ -560,14 +693,16 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
   C3D_StencilOp(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_INVERT); // 2 -> 1
   for(unsigned stage=0;stage<6;++stage)C3D_TexEnvInit(C3D_GetTexEnv(stage));
   auto* ao=C3D_GetTexEnv(0);C3D_TexEnvColor(ao,uint32_t(std::round(255.f*opacity))<<24);
-  C3D_TexEnvSrc(ao,C3D_RGB,GPU_TEXTURE2);C3D_TexEnvOpRgb(ao,GPU_TEVOP_RGB_SRC_ALPHA);C3D_TexEnvFunc(ao,C3D_RGB,GPU_REPLACE);C3D_TexEnvScale(ao,C3D_RGB,GPU_TEVSCALE_4);
+  shadowEdgeCoverage(ao);
   C3D_TexEnvSrc(ao,C3D_Alpha,GPU_TEXTURE2,GPU_CONSTANT);C3D_TexEnvFunc(ao,C3D_Alpha,GPU_MODULATE);
   auto* difference=C3D_GetTexEnv(1);
-  C3D_TexEnvSrc(difference,C3D_Alpha,GPU_PREVIOUS,GPU_TEXTURE0);C3D_TexEnvFunc(difference,C3D_Alpha,GPU_SUBTRACT);
-  C3D_TexEnvScale(difference,C3D_RGB,GPU_TEVSCALE_4);
+  C3D_TexEnvSrc(difference,C3D_Alpha,GPU_PREVIOUS,GPU_PREVIOUS);
+  C3D_TexEnvOpAlpha(difference,GPU_TEVOP_A_SRC_ALPHA,GPU_TEVOP_A_SRC_R);
+  C3D_TexEnvFunc(difference,C3D_Alpha,GPU_SUBTRACT);
   auto* united=C3D_GetTexEnv(2);
-  C3D_TexEnvSrc(united,C3D_Alpha,GPU_PREVIOUS,GPU_TEXTURE0);C3D_TexEnvFunc(united,C3D_Alpha,GPU_ADD);
-  C3D_TexEnvScale(united,C3D_RGB,GPU_TEVSCALE_4);
+  C3D_TexEnvSrc(united,C3D_Alpha,GPU_PREVIOUS,GPU_PREVIOUS);
+  C3D_TexEnvOpAlpha(united,GPU_TEVOP_A_SRC_ALPHA,GPU_TEVOP_A_SRC_R);
+  C3D_TexEnvFunc(united,C3D_Alpha,GPU_ADD);
   // The stencil is the gate; never multiply the union by a soft mask.
   auto* footprint=C3D_GetTexEnv(3);C3D_TexEnvColor(footprint,0);
   C3D_TexEnvSrc(footprint,C3D_RGB,GPU_CONSTANT);C3D_TexEnvFunc(footprint,C3D_RGB,GPU_REPLACE);
@@ -614,8 +749,13 @@ void Renderer::playerShadowNow(const ShadowCaster* casters,unsigned count,const 
  C3D_TexEnvOpAlpha(depthCompare,GPU_TEVOP_A_SRC_ALPHA,GPU_TEVOP_A_SRC_R);
  C3D_TexEnvFunc(depthCompare,C3D_Alpha,GPU_SUBTRACT);C3D_TexEnvScale(depthCompare,C3D_Alpha,GPU_TEVSCALE_4);
  for(unsigned stage=2;stage<=3;++stage)C3D_TexEnvScale(C3D_GetTexEnv(stage),C3D_Alpha,GPU_TEVSCALE_4);
+ shadowEdgeCoverage(C3D_GetTexEnv(3));
  auto* silhouette=C3D_GetTexEnv(4);
- C3D_TexEnvSrc(silhouette,C3D_Alpha,GPU_PREVIOUS,GPU_TEXTURE0);C3D_TexEnvFunc(silhouette,C3D_Alpha,GPU_MODULATE);
+ C3D_TexEnvColor(silhouette,0);
+ C3D_TexEnvSrc(silhouette,C3D_RGB,GPU_CONSTANT);C3D_TexEnvFunc(silhouette,C3D_RGB,GPU_REPLACE);
+ C3D_TexEnvSrc(silhouette,C3D_Alpha,GPU_PREVIOUS,GPU_PREVIOUS);
+ C3D_TexEnvOpAlpha(silhouette,GPU_TEVOP_A_SRC_ALPHA,GPU_TEVOP_A_SRC_R);
+ C3D_TexEnvFunc(silhouette,C3D_Alpha,GPU_MODULATE);
  auto* range=C3D_GetTexEnv(5);
  C3D_TexEnvSrc(range,C3D_Alpha,GPU_PREVIOUS,GPU_TEXTURE1);C3D_TexEnvFunc(range,C3D_Alpha,GPU_MODULATE);
  C3D_AlphaTest(true,GPU_GREATER,0);C3D_CullFace(GPU_CULL_NONE);

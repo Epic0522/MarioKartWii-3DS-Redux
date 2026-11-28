@@ -148,6 +148,7 @@ private:
     u32 m_idleDuration;
     f32 m_attackArc; ///< Half of size of the arc the chain chomp can lurch within (in degrees)
     EGG::Vector3f m_backDir;
+    s32 m_lookPlayer=-1; // Presentation-only native +4d0 target selection.
 
     /// @brief Represents the position and rotation of where the Chain Chomp attaches to the chain.
     /// @details This is normally housed in the DrawMdl's ScnObj, but for the purposes of time trial

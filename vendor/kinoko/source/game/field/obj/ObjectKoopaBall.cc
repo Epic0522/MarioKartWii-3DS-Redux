@@ -115,6 +115,7 @@ void ObjectKoopaBall::calcTangible() {
         m_curScale = SCALE_INITIAL;
         setScale(SCALE_INITIAL);
         m_explodeTimer = m_animFramecount;
+        cueDriverLook(5000.f,90,60,transform().base(2)*2500.f);
     } break;
     default:
         break;

@@ -8,6 +8,8 @@
 #include <mkw/driver_look.hpp>
 #include <mkw/driver_vehicle_response.hpp>
 #include <mkw/driver_controller.hpp>
+#include <mkw/driver_limb.hpp>
+#include <mkw/driver_foot.hpp>
 namespace mkw {
 // Cooked original driver animation: local vertices, matrix palettes, visibility
 // and facial texture tracks. Only the selected character is resident.
@@ -24,8 +26,8 @@ public:
     // Physics-tick update; independent of visibility and stereo render count.
     void stepLook(int clip,float frame,unsigned tick,bool active,Vec3 target,
         const C3D_Mtx& seated,bool body,const DriverLookParameters& parameters,
-        const DriverPose& motion,bool handleRelativeBike,float xAxisY,float zAxisY,float lookResponse=.7f);
-    void resetLook(){motionBlendValid_=false;vehicleResponse_.reset();lookMotion_.reset();lookTickValid_=false;cachedSettled_=false;setLookAngles(0,0);}
+        const DriverPose& motion,bool handleRelativeBike,float xAxisY,float zAxisY,float lookResponse=.7f,bool reducedFootNoise=false,bool feetAllowed=true);
+    void resetLook(){motionBlendValid_=false;vehicleResponse_.reset();lookMotion_.reset();limbWeights_.reset();for(auto& foot:feet_)foot.reset();limbWorldValid_=false;footPreviousValid_={};footActive_={};footOffsets_={};footPitches_={};footRootOffset_={};footRootTurn_=0;lookTickValid_=false;cachedSettled_=false;setLookAngles(0,0);}
     DriverLookMotion::Angles lookAngles() const {return lookMotion_.angles();}
     int find(const char* name) const;
     // Vehicle-part clips chosen every tick, resolved at load (-1 if absent).
@@ -114,6 +116,25 @@ private:
     bool motionBlendValid_=false;float motionBlendWeight_=1;
     unsigned lookTick_=0;bool lookTickValid_=false;
     std::vector<float> beforeLookPalette_;
+    DriverLimbBinding limbs_{};
+    bool hasLimbs_=false;
+    DriverLimbWeights limbWeights_;
+    std::array<float,21> limbWorld_{},limbInverseWorld_{};
+    bool limbWorldValid_=false;
+    std::array<uint8_t,41> limbFlags_{};
+    std::array<DriverFootContact,2> feet_;
+    std::array<std::array<float,21>,2> footInputs_{};
+    std::array<Vec3,2> footPrevious_{},footOffsets_{};
+    std::array<bool,2> footPreviousValid_{},footActive_{};
+    std::array<float,2> footPitches_{};
+    Vec3 footRootOffset_{};
+    float footRootTurn_=0,footRadius_=10;
+    std::array<float,2> kneePlane_{};
+    struct LimbWeight {uint32_t joint;float weight;std::array<float,21> inverse;};
+    struct LimbEnvelope {unsigned joint,count;const LimbWeight* weights;};
+    std::vector<LimbEnvelope> limbEnvelopes_;
+    void classifyLimbClips(const char* path);
+    void applyLimbs();
     bool hasPreviousPose_=false;
     std::array<HairNode,8> hairNodes_{};
     std::array<HairClip,2> hairClips_{};

@@ -46,14 +46,19 @@ void ObjectFireSnakeV::calcSub() {
     StateManager::calc();
 
     u32 frame = System::RaceManager::Instance()->timer() - m_delayFrame;
-    if (frame % m_cycleDuration == 0) {
+    if (m_cycleDuration && frame % m_cycleDuration == 0) {
+        if (m_currentStateId == 6) m_pendingCycle = true;
+        else m_nextStateId = 1;
+    }
+    if (m_currentStateId == 0 && m_pendingCycle) {
+        m_pendingCycle = false;
         m_nextStateId = 1;
     }
 
     if (m_currentStateId >= 1 && m_currentStateId <= 4) {
         ++m_age;
         if (m_age >= 600 && m_currentStateId == 3) {
-            m_nextStateId = 0;
+            m_nextStateId = 6;
         }
     }
 
@@ -126,6 +131,39 @@ void ObjectFireSnakeV::calcHighBounce() {
         }
     }
 
+    setMatrixTangentTo(EGG::Vector3f::ey, m_bounceDir);
+    setPos(m_visualPos);
+}
+
+// Requested presentation change: a timed-out volcano snake hops back
+// toward its authored pipe/launch edge, then falls below the course. Hits
+// still use the original state5. No terrain search or extra collision pass.
+void ObjectFireSnakeV::enterRetiring() {
+    m_bounceDir = m_sunPos - m_visualPos;
+    m_bounceDir.y = 0.0f;
+    if (m_bounceDir.squaredLength() < 1.0f) m_bounceDir = -m_launchDir;
+    m_bounceDir.y = 0.0f;
+    m_bounceDir.normalise2();
+    m_retireHopFrame = m_retireLowFrames = 0;
+}
+
+void ObjectFireSnakeV::calcRetiring() {
+    m_visualPos.x += m_bounceDir.x * 20.0f;
+    m_visualPos.z += m_bounceDir.z * 20.0f;
+    m_visualPos.y += 60.0f - GRAVITY * static_cast<f32>(m_retireHopFrame);
+    if (m_retireHopFrame > COL_CHECK_DELAY_FRAMES) {
+        CollisionInfo info;
+        if (CollisionDirector::Instance()->checkSphereFull(RADIUS, m_visualPos,
+                EGG::Vector3f::inf, KCL_TYPE_FLOOR, &info, nullptr, 0)) {
+            m_visualPos += info.tangentOff;
+            m_retireHopFrame = 0;
+        }
+    }
+    ++m_retireHopFrame;
+    // Keep the trailing segments alive for their20-frame history too.
+    const f32 bottom = std::min(m_initialPos.y, m_sunPos.y) - 1800.0f;
+    m_retireLowFrames = m_visualPos.y < bottom ? m_retireLowFrames + 1 : 0;
+    if (m_retireLowFrames > 20) m_nextStateId = 0;
     setMatrixTangentTo(EGG::Vector3f::ey, m_bounceDir);
     setPos(m_visualPos);
 }

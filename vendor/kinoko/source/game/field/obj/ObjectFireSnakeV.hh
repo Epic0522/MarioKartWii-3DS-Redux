@@ -14,6 +14,8 @@ public:
 
 private:
     void calcSub();
+    void enterRetiring();
+    void calcRetiring();
 
     /// @addr{0x806C30F0}
     void enterDespawned() {
@@ -55,7 +57,7 @@ private:
         ObjectFireSnake::calcDespawning();
     }
 
-    static constexpr std::array<StateManagerEntry, 6> STATE_ENTRIES = {{
+    static constexpr std::array<StateManagerEntry, 7> STATE_ENTRIES = {{
             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterDespawned,
                     &ObjectFireSnakeV::calcDespawned>(0)},
             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterFalling,
@@ -68,8 +70,13 @@ private:
                     &ObjectFireSnakeV::calcBounce>(4)},
             {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterDespawning,
                     &ObjectFireSnakeV::calcDespawning>(5)},
+            {StateEntry<ObjectFireSnakeV, &ObjectFireSnakeV::enterRetiring,
+                    &ObjectFireSnakeV::calcRetiring>(6)},
     }};
 
+    u32 m_retireHopFrame = 0;
+    u32 m_retireLowFrames = 0;
+    bool m_pendingCycle = false;
     const u16 m_cycleDuration;
     const f32 m_distFromPipe;
     f32 m_fallSpeed;

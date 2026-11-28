@@ -68,6 +68,7 @@ MANUAL-BUILD.md; those entrypoints are unavailable.
 | course bloom tables | `{py} tools/cook_course_bloom.py` | `include/mkw/course_bloom.hpp` |
 | star color table | `node build/export_star.mjs assets/common/driver.brres include/mkw/star_colors.hpp` | `include/mkw/star_colors.hpp` |
 | driver look data | `{py} tools/cook_driver_look.py` | `include/mkw/driver_look_data.hpp` |
+| driver limb bindings | `{py} tools/cook_driver_limbs.py` | `include/mkw/driver_limb_data.hpp` |
 | menu Mii bodies | `{py} tools/cook_menu_mii_bodies.py` | `build/menu-mii-bodies/menu-mii-bodies.json` |
 | race intro UI | `{py} tools/cook_race_intro.py` | `build/race-intro/receipt.json` |
 | Battle balloons | `{py} tools/cook_battle_balloons.py` | `build/battle-balloon-assets/receipt.json` |

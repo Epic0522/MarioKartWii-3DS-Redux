@@ -14,6 +14,7 @@
 #include <mkw/blast_renderer.hpp>
 #include <mkw/race_balloon.hpp>
 #include <mkw/bullet_bill.hpp>
+#include <mkw/bullet_shadow_art.hpp>
 #include <mkw/blooper.hpp>
 #include <mkw/thunder_cloud.hpp>
 #include <mkw/item_rules.hpp>
@@ -192,6 +193,7 @@ void fakeBoxTransform(C3D_Mtx& t,Vec3 p,Vec3 scale,unsigned counter){
 struct RaceHud::Impl {
     std::array<std::unique_ptr<Model>,21> models,staticModels;
     std::array<std::unique_ptr<Model>,2> itemShadows;
+    std::unique_ptr<Model> bulletShadow;
     std::array<Vec3,12> bulletUp{};
     std::array<bool,12> wasBullet{};
     std::array<ThunderCloudVisual,12> clouds{};
@@ -264,6 +266,23 @@ bool RaceHud::load(){
     impl_->itemShadows[0]=model("models/item_shadow_shell.gmdl");
     impl_->itemShadows[1]=model("models/item_shadow_banana.gmdl");
     for(const auto& shadow:impl_->itemShadows)valid&=bool(shadow);
+    impl_->bulletShadow=std::make_unique<Model>();
+    auto& shadow=*impl_->bulletShadow;
+    shadow.vertexCount=BulletShadowPositions.size();shadow.indexCount=BulletShadowIndices.size();
+    shadow.vertices=static_cast<Vertex*>(linearAlloc(shadow.vertexCount*sizeof(Vertex)));
+    shadow.indices=static_cast<uint16_t*>(linearAlloc(shadow.indexCount*sizeof(uint16_t)));
+    if(shadow.vertices&&shadow.indices){
+        shadow.minimum=shadow.maximum=BulletShadowPositions[0];
+        for(unsigned i=0;i<shadow.vertexCount;++i){
+            const auto p=BulletShadowPositions[i];
+            shadow.vertices[i]={p,{0,1,0},{0,0},{0,0},{255,255,255,255}};
+            shadow.minimum={std::min(shadow.minimum.x,p.x),std::min(shadow.minimum.y,p.y),std::min(shadow.minimum.z,p.z)};
+            shadow.maximum={std::max(shadow.maximum.x,p.x),std::max(shadow.maximum.y,p.y),std::max(shadow.maximum.z,p.z)};
+        }
+        std::memcpy(shadow.indices,BulletShadowIndices.data(),shadow.indexCount*sizeof(uint16_t));
+        flushGpuData(shadow.vertices,shadow.vertexCount*sizeof(Vertex));
+        flushGpuData(shadow.indices,shadow.indexCount*sizeof(uint16_t));
+    }else impl_->bulletShadow.reset();
     impl_->bombCore=model("models/bomb_blast.gmdl");impl_->blastMaterials=bool(impl_->bombCore);
     valid&=bool(impl_->bombCore);
     if(impl_->bombCore){
@@ -461,7 +480,27 @@ void RaceHud::stepWorld(const RaceItems& items,Vec3 cameraBackward,bool started)
     if(started&&b.state!=3)b.state=2;
     advance(b.state,b.slide);
 }
-void RaceHud::drawWorld(Renderer& renderer,const RaceItems& items,Vec3 viewer,unsigned tick){
+bool RaceHud::cloudPosition(unsigned player,Vec3& position)const {
+    if(!impl_||player>=impl_->clouds.size()||!impl_->previousCloud[player])return false;
+    position=impl_->clouds[player].modelPosition();
+    return true;
+}
+
+bool RaceHud::bulletCaster(unsigned player,Renderer::ShadowCaster& caster,bool staticVolume)const{
+    if(player>=impl_->wasBullet.size()||!impl_->wasBullet[player]||!impl_->models[15])return false;
+    auto* kart=Kinoko::Kart::KartObjectManager::Instance()->object(player);
+    if(!kart->move()->battleVisible()||kart->status().onBit(Kinoko::Kart::eStatus::BeforeRespawn,Kinoko::Kart::eStatus::InRespawn))return false;
+    const auto& pose=kart->pose();Mtx_Identity(&caster.transform);
+    for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)caster.transform.r[r].c[3-c]=pose[r,c];
+    const auto& p=kart->pos();
+    const Vec3 position=bulletVisualPosition({p.x,p.y,p.z},impl_->bulletUp[player],kart->bsp().initialYPos);
+    caster.transform.r[0].w=position.x;caster.transform.r[1].w=position.y;caster.transform.r[2].w=position.z;
+    caster.model=staticVolume?impl_->bulletShadow.get():player?impl_->staticModels[15].get():impl_->models[15].get();
+    if(!caster.model)return false;
+    return true;
+}
+
+void RaceHud::drawWorld(Renderer& renderer,const RaceItems& items,Vec3 viewer,unsigned tick,bool playerDynamicShadow){
     std::array<bool,21> needed{};
     for(const auto& actor:items.actors())if(actor.active&&unsigned(actor.kind)<needed.size()&&
         !(actor.kind==ItemKind::Bobomb&&actor.explosion)&&dot(actor.position-viewer,actor.position-viewer)<22000.f*22000.f)
@@ -539,6 +578,12 @@ void RaceHud::drawWorld(Renderer& renderer,const RaceItems& items,Vec3 viewer,un
             }
             shadow(effect.heldKind,items.heldItemPosition(player,slot),pose);
         }
+    }
+    if(impl_->bulletShadow)for(unsigned i=0;i<Kinoko::System::RaceConfig::Instance()->raceScenario().playerCount;++i){
+        if(!items.hud(i).bullet||(i==0&&playerDynamicShadow))continue;
+        Renderer::ShadowCaster caster;
+        if(bulletCaster(i,caster)&&renderer.visible(*impl_->bulletShadow,caster.transform))
+            shadows[shadowCount++]={impl_->bulletShadow.get(),caster.transform};
     }
     renderer.drawShadowVolumes(shadows.data(),shadowCount,.5f);
     bool boxesInRange=false;

@@ -1,3 +1,4 @@
+#include <mkw/audio_output.hpp>
 // 3DS sound system: NDSP backend for the NW4R engine port, audio thread,
 // stream/loader I/O thread and the main-thread command queue.
 // Hardware rules (docs/HARDWARE.md, Galaxy/BOTW ports): dspfirm.cdc may be
@@ -1071,6 +1072,7 @@ bool SoundSystem::start() {
  s->engine.setStreamOpener(&Impl::openStream, s);
  s->engine.setResidency(&s->cache);
  ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+ ndspSetMasterVol(AudioOutputGain);
  ndspSetClippingMode(NDSP_CLIP_SOFT);
  // Threads: New 3DS core 2; Old 3DS core 1 with an explicit app time limit
  // (the system core is time sliced; docs/AUDIO_SOURCE.md); else core 0

@@ -185,6 +185,7 @@ void Model::enableStaticCulling(bool contact){
     visibility.clear();visibility.reserve(submeshes.size());
     for(const auto& s:submeshes)visibility.push_back(buildVisibility(vertices,indices,s.first,s.count));
     contactVisibility.clear();contactCoarseVisibility.clear();
+    std::vector<uint32_t>().swap(supportOrder);
     if(contactIndices){linearFree(contactIndices);contactIndices=nullptr;}
     if(contact&&indexCount){
         contactIndices=static_cast<uint16_t*>(linearAlloc(indexCount*sizeof(uint16_t)));
@@ -192,10 +193,18 @@ void Model::enableStaticCulling(bool contact){
         if(contactIndices){
             std::memcpy(contactIndices,indices,indexCount*sizeof(uint16_t));
             contactVisibility.reserve(submeshes.size());contactCoarseVisibility.reserve(submeshes.size());
+            unsigned end=0;bool ordered=true;
             for(const auto& s:submeshes){
-                spatialShadowIndices(vertices,indices,contactIndices,s.first,s.count);
+                ordered&=s.first%3==0&&s.count%3==0&&s.first>=end;
+                end=s.first+s.count;
+            }
+            if(ordered)supportOrder.resize(indexCount/3);
+            for(const auto& s:submeshes){
+                spatialShadowIndices(vertices,indices,contactIndices,s.first,s.count,supportOrder.empty()?nullptr:supportOrder.data());
                 contactVisibility.push_back(buildVisibility(vertices,contactIndices,s.first,s.count,16));
                 contactCoarseVisibility.push_back(buildVisibility(vertices,contactIndices,s.first,s.count));
+                buildVisibilityHierarchy(contactVisibility.back());
+                buildVisibilityHierarchy(contactCoarseVisibility.back());
             }
             flushGpuData(contactIndices,indexCount*sizeof(uint16_t));
         }
@@ -703,10 +712,7 @@ void Renderer::shutdown(){
     programReady_=false;program_={};
     if(shader_)DVLB_Free(shader_);
     shader_=nullptr;
-    if(playerShadowTarget_)C3D_RenderTargetDelete(playerShadowTarget_);
-    playerShadowTarget_=nullptr;if(playerShadowTex_.data)C3D_TexDelete(&playerShadowTex_);playerShadowTex_={};
-    if(playerShadowClipTex_.data)C3D_TexDelete(&playerShadowClipTex_);playerShadowClipTex_={};
-    playerContactTex_.reset();
+    configurePlayerShadow(false);
     if(bottomTarget_)C3D_RenderTargetDelete(bottomTarget_);
     bottomTarget_=nullptr;
     freeBloom();freeStadiumScreen();
@@ -732,6 +738,7 @@ void Renderer::beginNow(const C3D_Mtx& view,const C3D_Mtx& projection,bool sync,
     // addresses the right half only in 3D mode).
     const bool stereo=execStereo_.active()&&targetRight_;
     if(stereo!=stereoShown_){gfxSet3D(stereo);stereoShown_=stereo;}
+    shadowIndexUsed_=0; // FrameBegin completed the previous GPU reads.
     eye_=0;
     // Dad's capture cadence: one sample per two rendered frames, independently
     // of simulation ticks, eye replays and the lower-screen intro pass.
@@ -1104,6 +1111,7 @@ void Renderer::drawNow(const Model& model,const Vertex* vertices,const C3D_Mtx& 
             }
             if(!shownParts&&parts->size()<=64){++stats_.culledSubmeshes;continue;}
         }
+        const uint16_t* submeshIndices=drawIndices;
         VisibleRanges ranges;
         if(skinCull){
             ranges=selectSkinVisible(model.skinVisibility[i],skinPalette_,skinStride_,frustum);unsigned submitted=0;
@@ -1116,6 +1124,29 @@ void Renderer::drawNow(const Model& model,const Vertex* vertices,const C3D_Mtx& 
             stats_.culledTriangles+=(s.count-submitted)/3;
             if(!ranges.count){++stats_.culledSubmeshes;continue;}
         }else ranges.append({s.first,s.count});
+        // Large imported courses flatten many distant shapes into one material.
+        // Four broad ranges can reintroduce most of that invisible geometry.
+        // Reuse the frame arena to submit only selected triangles in source order.
+        if(cull&&!skinPalette_&&!rigid_&&vertices==model.vertices&&
+           !regionCull&&shadowIndices_&&model.contactIndices&&model.indexCount>=32768&&s.count>=1536&&
+           model.supportOrder.size()==model.indexCount/3&&i<model.contactVisibility.size()&&
+           !frustum.contains(model.visibility[i].bounds)){
+            static thread_local std::vector<uint32_t> selected;
+            collectVisibleTriangles(model.vertices,model.contactIndices,model.supportOrder.data(),
+                                    model.contactVisibility[i],frustum,selected);
+            unsigned previous=0;for(unsigned n=0;n<ranges.count;++n)previous+=ranges.ranges[n].count;
+            if(selected.empty()){stats_.culledTriangles+=previous/3;++stats_.culledSubmeshes;continue;}
+            const unsigned first=(shadowIndexUsed_+15u)&~15u;
+            const unsigned count=unsigned(selected.size())*3u;
+            if(first<=ShadowIndexCapacity&&count<=ShadowIndexCapacity-first){
+                auto* output=shadowIndices_+first;unsigned at=0;
+                for(unsigned source:selected)for(unsigned k=0;k<3;++k)output[at++]=model.indices[source+k];
+                flushGpuData(output,count*sizeof(uint16_t));
+                stats_.culledTriangles+=(std::max(previous,count)-count)/3;
+                shadowIndexUsed_=first+count;submeshIndices=output;
+                ranges={};ranges.append({0,count});
+            }
+        }
         const SubmeshOverride* o=overrides_&&i<overrideCount_&&overrides_[i].flags?&overrides_[i]:nullptr;
         // Reset inherited state before applying this submesh's overrides. The
         // reset clears both uniforms: doing it after UV setup when tint ends
@@ -1775,7 +1806,7 @@ void Renderer::drawNow(const Model& model,const Vertex* vertices,const C3D_Mtx& 
         }
         for(unsigned n=0;n<ranges.count;++n){
             const auto range=ranges.ranges[n];
-            C3D_DrawElements(GPU_TRIANGLES,range.count,C3D_UNSIGNED_SHORT,drawIndices+range.first);
+            C3D_DrawElements(GPU_TRIANGLES,range.count,C3D_UNSIGNED_SHORT,submeshIndices+range.first);
             stats_.triangles+=range.count/3;++stats_.drawCalls;
         }
         if(menuEnvironment||(s.lighting&retail::FixedEnvironment))clearEnvironmentUvNow();

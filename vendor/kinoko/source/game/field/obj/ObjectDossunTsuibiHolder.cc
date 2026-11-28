@@ -74,6 +74,11 @@ void ObjectDossunTsuibiHolder::calc() {
     }
 }
 
+void ObjectDossunTsuibiHolder::cueForwardLook() {
+    // USA80754c18/80755584, table808c7c30.
+    m_dossuns[0]->cueDriverLook(6000.f,300,60);
+}
+
 /// @addr{0x807624F0}
 void ObjectDossunTsuibiHolder::calcForward() {
     ++m_forwardTimer;
@@ -106,6 +111,7 @@ void ObjectDossunTsuibiHolder::calcStartStomp() {
         }
 
         dossun->m_cycleTimer = dossun->m_fullDuration;
+        dossun->cueDriverLook(3000.f,100,60,dossun->transform().base(2)*5000.f);
     }
 
     m_state = State::Stomping;

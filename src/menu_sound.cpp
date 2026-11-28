@@ -86,7 +86,7 @@ void MenuSound::input(const MenuState& before, const MenuState& after, const UiI
  const bool pageChanged = before.page != after.page;
  if(before.page==UiPage::Unlock){if(key.accept&&!key.back)ui(id::SE_UI_BTN_OK);return;}
  if(before.rulePage()&&!pageChanged&&before.selection!=after.selection){
-  ui(before.cursor==before.ruleCountRow()?(key.left?id::SE_UI_UD_LEFT:id::SE_UI_UD_RIGHT):id::SE_UI_RADIO_OPT_IN);return;
+  ui(after.cursor==after.ruleCountRow()?(key.left?id::SE_UI_UD_LEFT:id::SE_UI_UD_RIGHT):id::SE_UI_RADIO_OPT_IN);return;
  }
  if(before.rulePage()&&!pageChanged){
   if(before.cursor!=after.cursor){ui(after.cursor<after.ruleCountRow()?id::SE_UI_RADIO_IN:after.cursor==after.ruleCountRow()?id::SE_UI_UD_IN:id::SE_UI_BTN_IN);return;}
@@ -145,6 +145,10 @@ void MenuSound::input(const MenuState& before, const MenuState& after, const UiI
   // plays SE_UI_PAGE_PREV (80826054..b4); preserve that one event here.
   return;
  }
+ if(pageChanged&&after.page==UiPage::LicenseSettings&&
+    ((before.page==UiPage::License&&key.switchType)||(before.page==UiPage::MainMenu&&key.accept))){
+  ui(id::SE_UI_BTN_OK);return;
+ }
  const bool samePageOk=before.page==UiPage::Confirm&&key.accept&&!key.back&&
                        !after.unavailable&&before.supportsRace();
  if ((pageChanged||samePageOk) && (key.accept || key.start)) {
@@ -155,7 +159,12 @@ void MenuSound::input(const MenuState& before, const MenuState& after, const UiI
   // RaceConfirm::sound callback 808532e0..310 selects 0xd2 after
   // hasConfirmed, 0xd1 while staying. The retail cue includes the rev.
   if(samePageOk)SoundSystem::instance().play(id::SE_UI_RACE_OK,RaceConfirmSlot);
-  else ui(before.page == UiPage::MainMenu ? id::SE_UI_TITLE_OUT : id::SE_UI_BTN_OK);
+  else {
+   // A queued unlock notice can replace Mode before the input reaches audio.
+   const bool skippedMain=before.page==UiPage::License&&after.selection.skipMainMenu&&
+       (after.page==UiPage::Mode||after.page==UiPage::Unlock);
+   ui(before.page==UiPage::MainMenu||skippedMain?id::SE_UI_TITLE_OUT:id::SE_UI_BTN_OK);
+  }
   raceConfirmCue_=samePageOk;
   const auto voice=voice_.input(before,after,key);
   if(voice!=MenuVoice::None){

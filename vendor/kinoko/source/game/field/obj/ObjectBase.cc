@@ -62,6 +62,11 @@ size_t ObjectBase::TakeSoundCues(SoundCue *out, size_t max) {
 }
 
 /// @addr{0x8067E3C4}
+void ObjectBase::cueDriverLook(f32 radius, u32 duration, u32 cooldown,
+        EGG::Vector3f centerOffset, u8 player, u8 exclude) const {
+    ObjectDirector::Instance()->addDriverLook({this,centerOffset,radius,duration,cooldown,player,exclude});
+}
+
 ObjectBase::~ObjectBase() {
     EGG::egg_delete(m_resFile);
     EGG::egg_delete(m_drawMdl);

@@ -155,7 +155,6 @@ private:
  Vec3 eye_,target_;           // RaceCamera +0xa0 / +0xac
  float targetHeight_=100,targetOffset_=0,slopeOffset_=0; // +0x344, +0x108, +0x104
  float forwardPitch_=0,forwardPitchVelocity_=0;bool forwardPitchReady_=false;
- float forwardYaw_=0,forwardYawVelocity_=0,forwardYawExitOffset_=0;bool bulletYawActive_=false,bulletYawExiting_=false;
  float riseEye_=0,riseTarget_=0;           // +0x124, +0x128
  uint16_t flags_=0;
  bool wasBeforeRespawn_=false,wasInRespawn_=false;

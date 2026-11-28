@@ -1,3 +1,5 @@
+#include <mkw/driver_object_look.hpp>
+#include <game/kart/KartJump.hh>
 #include <mkw/racer_visuals.hpp>
 #include <mkw/racer_lod.hpp>
 #include <mkw/vehicle_lod_layout.hpp>
@@ -97,10 +99,12 @@ bool RacerVisuals::load(){
             r->luma=std::make_unique<LumaVisual>();
             if(!r->luma->load()){reset();return false;}
         }
-        if(r->animation)for(unsigned c=0;c<r->animation->count();++c)r->controller.setDuration(r->animation->name(c),r->animation->duration(c));
-        if(r->animation&&r->choice->bike)for(const char* name:{"sjump_a","sjump_b","sjump_c"}){
-            const int c=r->animation->find(driverVehicleClipName(name,true));
-            if(c>=0)r->controller.setDuration(name,r->animation->duration(c));
+        if(r->animation){
+            for(const char* name:DriverController::names){
+                const int clip=r->animation->find(driverVehicleClipName(name,r->choice->bike));
+                if(clip>=0)r->controller.setDuration(name,r->animation->duration(clip));
+            }
+            r->controller.setBlink(r->animation->faceDuration(r->animation->face("wink")),unsigned(player.character)*13+i+2);
         }
         impl_->racers[i-1]=std::move(r);++impl_->count;
     }
@@ -113,7 +117,7 @@ void RacerVisuals::resetAnimation(){
         r->vehicle.reset();r->vehicle.step(*K::Kart::KartObjectManager::Instance()->object(i+1));
     }
 }
-void RacerVisuals::step(unsigned tick,const RaceItems& items,std::span<const DriverCollisionLook> collisions){
+void RacerVisuals::step(unsigned tick,const RaceItems& items,std::span<const DriverCollisionLook> collisions,const RaceHud* hud){
     for(unsigned i=0;i<11;++i)if(auto* r=impl_->racers[i].get()){
         auto* kart=K::Kart::KartObjectManager::Instance()->object(i+1);auto& status=kart->status();
         r->vehicle.step(*kart);DriverSignals s;
@@ -135,18 +139,28 @@ void RacerVisuals::step(unsigned tick,const RaceItems& items,std::span<const Dri
         const unsigned rank=player.finishOrder();
         s.finishType=driverFinishType(rank,K::System::RaceConfig::Instance()->raceScenario().playerCount);
         s.countdown=unsigned(race->stage())<=1;
+        if(status.onBit(K::Kart::eStatus::InATrick)){
+            s.trickDirection=unsigned(kart->jump()->direction());
+            s.trickSurface=unsigned(kart->jump()->variant());
+        }else if(s.trick)s.trickDirection=unsigned(kart->inputs()->currentState().trick);
         driverItemSignals(s,items,i+1);
+        driverObjectSignals(s,i+1,{kart->pos().x,kart->pos().y,kart->pos().z},&items,hud);
         if(i+1<collisions.size())collisions[i+1].apply(s,unsigned(r->choice->character));
-        s.blink=(tick+i*13)%180==0;
+
         r->pose=r->controller.step(s);
         if(r->animation){
             DriverLookParameters parameters;
             const bool available=driverLookParameters(r->choice->character,r->choice->vehicle,parameters);
             C3D_Mtx seated=r->vehicle.body();Mtx_Translate(&seated,0,r->choice->seatY,r->choice->seatZ,true);
+            const bool looking=available&&s.hasLookTarget&&driverLookAllowed(r->pose.clipName,
+                status.onBit(K::Kart::eStatus::InATrick),status.onBit(K::Kart::eStatus::OverZipper));
+            driverObjectLookAcknowledge(i+1,looking);
+            const bool reducedFootNoise=status.onBit(K::Kart::eStatus::LargeFlipHit)&&
+                status.onBit(static_cast<K::Kart::eStatus>(56),K::Kart::eStatus::ZipperBoost);
             r->animation->stepLook(r->animation->find(driverVehicleClipName(r->pose.clipName,r->choice->bike)),r->pose.frame,tick,
-                available&&s.hasLookTarget&&driverLookAllowed(r->pose.clipName,
-                    status.onBit(K::Kart::eStatus::InATrick),status.onBit(K::Kart::eStatus::OverZipper)),
-                s.lookTarget,seated,false,parameters,r->pose,s.handleRelativeBike,kart->physics()->pose()[1,0],kart->physics()->pose()[1,2],s.lookResponse);
+                looking,
+                s.lookTarget,seated,false,parameters,r->pose,s.handleRelativeBike,kart->physics()->pose()[1,0],kart->physics()->pose()[1,2],s.lookResponse,reducedFootNoise,
+                !status.onBit(K::Kart::eStatus::DisableBackwardsAccel));
         }
         auto advance=[&](DriverAnimation* bank,Impl::Racer::Clock& clock,bool handle){
             if(!bank)return;
@@ -189,7 +203,8 @@ void RacerVisuals::Impl::prepareRacer(unsigned i){
     const char* name=r->pose.clipName;float frame=r->pose.frame;
     name=driverVehicleClipName(name,r->choice->bike);
     if(!std::strcmp(name,"jump")&&r->animation->find(name)<0){name="jump_st";int c=r->animation->find(name);frame=c>=0?r->animation->duration(c)-1:0;}
-    int expression=r->animation->face(name);float faceFrame=frame;
+    const bool wink=r->pose.faceName&&!std::strcmp(r->pose.faceName,"wink");
+    int expression=wink?r->animation->face("wink"):r->animation->face(name);float faceFrame=wink?r->pose.faceFrame:frame;
     if(expression<0){expression=r->animation->face(r->pose.faceName);faceFrame=r->pose.faceFrame;}
     C3D_Mtx seated=transform;Mtx_Translate(&seated,0,r->choice->seatY,r->choice->seatZ,true);
     auto frustum=view.model(seated);

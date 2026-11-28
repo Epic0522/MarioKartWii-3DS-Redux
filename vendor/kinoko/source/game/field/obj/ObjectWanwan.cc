@@ -1,3 +1,4 @@
+#include "game/kart/KartObjectManager.hh"
 #include "ObjectWanwan.hh"
 
 #include "game/field/CollisionDirector.hh"
@@ -88,6 +89,7 @@ void ObjectWanwan::init() {
     m_chainTaut = false;
     m_frame = 0;
     m_target.setZero();
+    m_lookPlayer=-1;
     m_targetDir = EGG::Vector3f::ez;
     m_retarget = false;
     m_wanderTimer = 0;
@@ -264,6 +266,11 @@ void ObjectWanwan::calcAttack() {
             m_tangent = tangent;
         }
 
+        if(m_lookPlayer>=0){
+            // USA806d62dc/6300 target and broadcast the live head for30ticks.
+            cueDriverLook(0.f,30,0,EGG::Vector3f::zero,u8(m_lookPlayer));
+            cueDriverLook(5000.f,30,0);
+        }
         m_attackStill = true;
         m_vel.y = 0.0f;
         m_vel *= -0.85f;
@@ -426,6 +433,16 @@ void ObjectWanwan::calcRandomTarget() {
     m_targetDir = m_target - pos();
     m_targetDir.y = 0.0f;
     m_targetDir.normalise2();
+    // USA806d78a0..7908 chooses the first racer in the target's XZ radius.
+    m_lookPlayer=-1;
+    if(auto* racers=Kart::KartObjectManager::Instance()){
+        for(size_t i=0;i<racers->count();++i){
+            const auto delta=racers->object(i)->pos()-m_target;
+            if(delta.x*delta.x+delta.z*delta.z<=m_chainLength*m_chainLength){
+                m_lookPlayer=s32(i);break;
+            }
+        }
+    }
 }
 
 /// @addr{0x806E8A60}

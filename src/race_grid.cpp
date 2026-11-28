@@ -166,7 +166,8 @@ void RaceGrid::configure(Kinoko::System::RaceConfig& config,unsigned localChoice
         const auto& choice=raceGarageChoice(choices_[i]);
         p.character=static_cast<Kinoko::Character>(choice.character);p.vehicle=static_cast<Kinoko::Vehicle>(choice.vehicle);
         p.type=i?Kinoko::System::RaceConfig::Player::Type::CPU:Kinoko::System::RaceConfig::Player::Type::Local;
-        p.driftIsAuto=i!=0;
+        // CPU commands use the hop/hold/release manual drift input path.
+        p.driftIsAuto=false;
     }
 }
 bool RaceGrid::reset(){

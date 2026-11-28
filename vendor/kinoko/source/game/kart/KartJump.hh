@@ -67,6 +67,8 @@ public:
         return m_boostRampEnabled;
     }
 
+    [[nodiscard]] System::Trick direction() const { return m_nextTrick; }
+
     [[nodiscard]] TrickType type() const {
         return m_type;
     }

@@ -885,16 +885,22 @@ static void composeMenuImpl(const MenuState& s,const UiRaceView& race,std::vecto
   c.chrome(favorites?"Favorites":other?"Other Records":"General");break;
  }
  case UiPage::LicenseSettings:{
-  // Reuse the original control and game-font text, including the two port options.
-  const char* variants[]={"ChangeMii","Delete","ChangeMii","ChangeMii","ChangeMii"};
+  const char* variants[]={"ChangeMii","Delete","ChangeMii","ChangeMii","ChangeMii","ChangeMii"};
   const char* modes[]={"Off","Items","Items + Events","Items + Events + Drifts"};
   char ledLabel[64],shadowLabel[64],brightnessLabel[48];
   std::snprintf(brightnessLabel,sizeof brightnessLabel,"LED Brightness: %u%%",s.selection.ledBrightness);
   std::snprintf(ledLabel,sizeof ledLabel,"LED: %s",modes[std::min(s.selection.ledMode,3u)]);
   std::snprintf(shadowLabel,sizeof shadowLabel,"Dynamic Shadows: %s",s.selection.dynamicShadows?"On":"Off");
-  const char* labels[]={"Change Miis","Erase License",ledLabel,shadowLabel,brightnessLabel};
-  for(unsigned i=0;i<5;++i){const auto row=control("LicenseManagementButton",variants[i],i);
-   c.group(UiMenuRole::Choice,i,row,"license_management_free");c.button("license_management",i,row,labels[i]);}
+  const char* labels[]={"Change Miis","Erase License",ledLabel,shadowLabel,brightnessLabel,
+                        s.selection.skipMainMenu?"Skip Main Menu: On":"Skip Main Menu: Off"};
+  static_assert(std::size(labels)==LicenseSettingsRows);
+  for(unsigned i=0;i<LicenseSettingsRows;++i){
+   auto row=control("LicenseManagementButton",variants[i],i);
+   row.delay=licenseSettingsRowDelay(i);
+   c.group(UiMenuRole::Choice,i,row,"license_management_free");c.button("license_management",i,row,labels[i]);
+   if(i==LicenseSettingsRows-1&&transition&&transition->preload)
+    c.text(s.selection.skipMainMenu?"Skip Main Menu: Off":"Skip Main Menu: On","license_management_free",row);
+  }
   // The card displays this license's saved cups; its identity stays separate
   // from whichever driver is currently selected for the next race.
   const auto p=control("LicenseManagement","License");c.group(UiMenuRole::Preview,0,p,"license_center_used");
@@ -911,20 +917,55 @@ static void composeMenuImpl(const MenuState& s,const UiRaceView& race,std::vecto
   c.chrome("Select License");
   for(unsigned i=0;i<4;++i){char name[32];std::snprintf(name,sizeof name,"License%u",i);Pose p=control(i<2?"LicenseSelectT":"LicenseSelectB",name,i);const char* card=s.licenseOccupied[i]?(i<2?"license_top_used":"license_bottom_used"):(i<2?"license_top_empty":"license_bottom_empty");auto base=c.buttonState(card,i);c.group(UiMenuRole::Choice,i,p,(i<2?"license_top_empty_free":"license_bottom_empty_free"));c.panel(base.c_str(),p);if(s.licenseOccupied[i])c.licenseTrophies(base.c_str(),p,i);if(s.licenseOccupied[i])c.licenseName(base.c_str(),p,i);else c.text("NEW",base.c_str(),p,0xffffffff,"new");if(i==s.cursor)c.glow(card,p);
   }
-  // Wii-only Settings (GC rumble, WFC, Channel install) are hidden on 3DS.
+  if(s.cursor<s.licenseOccupied.size()&&s.licenseOccupied[s.cursor]){
+   Pose edit=control("FileAdmin","ButtonFileAdmin");
+   c.group(UiMenuRole::Auxiliary,0,edit,"license_edit_free");
+   const auto* icon=c.pane("license_edit_free","icon");
+   Pose ball=edit;
+   if(icon&&transition&&transition->active&&!transition->entering&&
+      transition->to==UiPage::LicenseSettings&&!std::strcmp(transition->selectedControl,"FileAdmin")){
+    if(const auto* press=uiFindAnimationClip("FileAdmin","OK","OK")){
+     const float frame=std::min(transition->holdFrame*press->rate,press->duration-1.f);
+     auto scale=[&](unsigned axis){
+      return uiAnimationValue(*press,"icon_light_01","RLPA",axis,frame,1.f)/
+             uiAnimationValue(*press,"icon_light_01","RLPA",axis,0,1.f);
+     };
+     const float sx=scale(6),sy=scale(7);
+     ball.x+=(icon->x+icon->w*.5f)*edit.sx*(1.f-sx);
+     ball.y-=(icon->y+icon->h*.5f)*edit.sy*(1.f-sy);
+     ball.sx*=sx;ball.sy*=sy;
+    }
+   }
+   c.panel("license_edit_free",ball);c.text("License Settings","license_edit_free",edit);
+   if(icon){
+    // The normal glyph aspect accounts for the round pane's upper-screen
+    // transform. During the press, it follows the ball about its centre.
+    const auto& glyph=UiSprites[uiFindSpriteKey("name_glyph_0059")];
+    const float h=icon->h*.72f,w=h*(glyph.w/glyph.h)*(68.f/92.f);
+    c.sprite("name_glyph_0059",ball.x+(icon->x+(icon->w-w)*.5f)*ball.sx,
+             -ball.y+(icon->y+(icon->h-h)*.5f)*ball.sy,w*ball.sx,h*ball.sy,.86f,0xffffffff,ball);
+   }
+   c.glow("license_edit",edit,"License Settings");
+  }
   break;
  }
  case UiPage::MainMenu:{
   const char* titles[]={"Single Player","Multiplayer","Nintendo WFC","Mario Kart Channel"};
   const char* groups[]={"TopMenuSingleWaku","TopMenuMultiWaku","TopMenuWifiWaku","TopMenuChannelWaku"};
   for(unsigned i=0;i<4;++i){Pose p=control(groups[i],groups[i],UiFocusMainParentBase+i);c.group(UiMenuRole::Choice,i,p,"main_free");c.panel("main_free",p);for(const char* field:{"text_sha","text"})c.mainText(titles[i],"main_free",p,field);
-   if(i==0){auto b=child(p,control("TopMenuSingle","ButtonSingle",0));auto base=c.buttonState("main_button",0);c.movieButton(base.c_str(),b);c.movie("main_movie_",0,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);c.mainText("1\nPlayer",base.c_str(),b);}
-   if(i==1||i==2){unsigned n=i==1?3:2;for(unsigned k=0;k<n;++k){char v[48];std::snprintf(v,sizeof v,i==1?"ButtonMulti%uP":"ButtonWifi%uP",k+(i==1?2:1));Pose b=child(p,control(i==1?"TopMenuMulti":"TopMenuWifi",v,i==1?1+k:4+k));const auto slot=i==1?1+k:4+k;auto base=c.buttonState(i==1?"main_multi":"main_wifi",slot);c.movieButton(base.c_str(),b);c.movie("main_movie_",slot,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);char caption[20];const unsigned players=k+(i==1?2:1);std::snprintf(caption,sizeof caption,"%u\n%s",players,players==1?"Player":"Players");c.mainText(caption,base.c_str(),b);}}
-   if(i==3){Pose b=child(p,control("TopMenuChannel","ButtonChannel",6));auto base=c.buttonState("main_button",6);c.movieButton(base.c_str(),b);c.movie("main_movie_",6,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);}
+   if(i==0){auto b=child(p,control("TopMenuSingle","ButtonSingle",0));c.layout.touchPart=0;auto base=c.buttonState("main_button",0);c.movieButton(base.c_str(),b);c.movie("main_movie_",0,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);c.mainText("1\nPlayer",base.c_str(),b);}
+   if(i==1||i==2){unsigned n=i==1?3:2;for(unsigned k=0;k<n;++k){char v[48];std::snprintf(v,sizeof v,i==1?"ButtonMulti%uP":"ButtonWifi%uP",k+(i==1?2:1));Pose b=child(p,control(i==1?"TopMenuMulti":"TopMenuWifi",v,i==1?1+k:4+k));const auto slot=i==1?1+k:4+k;c.layout.touchPart=int8_t(slot);auto base=c.buttonState(i==1?"main_multi":"main_wifi",slot);c.movieButton(base.c_str(),b);c.movie("main_movie_",slot,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);char caption[20];const unsigned players=k+(i==1?2:1);std::snprintf(caption,sizeof caption,"%u\n%s",players,players==1?"Player":"Players");c.mainText(caption,base.c_str(),b);}}
+   if(i==3){Pose b=child(p,control("TopMenuChannel","ButtonChannel",6));c.layout.touchPart=6;auto base=c.buttonState("main_button",6);c.movieButton(base.c_str(),b);c.movie("main_movie_",6,base.c_str(),"black_base",b);c.movieOverlay(base.c_str(),b);}
   }
   c.chrome("Main Menu",s.cursor==7?"":s.cursor==0?UiHelpMain[0]:s.cursor<4?UiHelpMainMulti[s.cursor-1]:s.cursor<6?UiHelpWfc[s.cursor-4]:UiHelpMain[3]);
-  // License Settings overlaps the top banner and draws above it.
-  {Pose edit=control("FileAdmin","ButtonFileAdmin",7);c.group(UiMenuRole::Auxiliary,0,edit,"license_edit_free");auto editBase=c.buttonState("license_edit",7);c.panel(editBase.c_str(),edit);c.text("License Settings",editBase.c_str(),edit);if(s.cursor==7)c.glow("license_edit",edit,"License Settings");}break;
+  if(!s.selection.skipMainMenu){
+   Pose edit=control("FileAdmin","ButtonFileAdmin",7);
+   c.group(UiMenuRole::Auxiliary,0,edit,"license_edit_free");
+   const auto base=c.buttonState("license_edit",7);
+   c.panel(base.c_str(),edit);c.text("License Settings",base.c_str(),edit);
+   if(s.cursor==7)c.glow("license_edit",edit,"License Settings");
+  }
+  break;
  }
  case UiPage::Mode:{
   const char* variants[]={"ButtonGP","ButtonTA","ButtonVS","ButtonBT"};
@@ -1020,14 +1061,59 @@ static void composeMenuImpl(const MenuState& s,const UiRaceView& race,std::vecto
     auto option=child(p,control(battle?"BattleSettingRadioOption":"VSSettingRadioOption",variant));
     const char* family=i==selected[sourceRow]?"rule_chosen":"rule_option";
     Name key(family,s.cursor==row&&i==selected[sourceRow]?"_select":"_free");
-    c.panel(key,option);c.text(values[sourceRow][i],key,option,0xffffffff,i==selected[sourceRow]?"active_text":"text");
+    c.layout.touchPart=int8_t(i);c.panel(key,option);c.layout.touchPart=-1;
+    c.text(values[sourceRow][i],key,option,0xffffffff,i==selected[sourceRow]?"active_text":"text");
    }else{
     auto value=child(p,control(battle?"BattleSettingUpDownValue":"VSSettingUpDownValue","Value"));
     auto vb=c.buttonState("rule_value",row);c.panel(vb.c_str(),value);
     auto text=child(value,control(battle?"BattleSettingUpDownText":"VSSettingUpDownText","Text"));auto tb=c.buttonState("rule_count",row);
-    char caption[32];std::snprintf(caption,sizeof caption,battle?"Wins: %u":"Races: %u",battle?s.selection.battleWins:s.selection.vsRaces);c.text(caption,tb.c_str(),text);
-    c.panel(s.cursor==row?"rule_left_select":"rule_left_free",child(p,control(battle?"BattleSettingUpDownButtonL":"VSSettingUpDownButtonL","LeftButton")));
-    c.panel(s.cursor==row?"rule_right_select":"rule_right_free",child(p,control(battle?"BattleSettingUpDownButtonR":"VSSettingUpDownButtonR","RightButton")));
+    auto drawCount=[&](unsigned count,const UiAnimationClip* slide=nullptr){
+     char caption[32];std::snprintf(caption,sizeof caption,battle?"Wins: %u":"Races: %u",count);
+     auto pose=text;
+     if(!slide){c.text(caption,tb.c_str(),pose);return;}
+     const float elapsed=float(s.age-s.raceCountSlideStart)*slide->rate;
+     const float frame=slide->reverse?slide->duration-1-elapsed:elapsed;
+     pose.x+=uiAnimationValue(*slide,"text_null","RLPA",0,frame,0)*pose.sx;
+     const auto* window=uiFindPanel(tb.c_str());
+     if(!window){c.text(caption,tb.c_str(),pose);return;}
+     const float left=200+(text.x+window->x*text.sx)*XScale;
+     const float right=left+window->w*text.sx*XScale;
+     const auto first=c.out.size();c.text(caption,tb.c_str(),pose);
+     for(auto i=first;i<c.out.size();){
+      auto& q=c.out[i];
+      const float l=std::max(left,q.x),r=std::min(right,q.x+q.w);
+      if(r<=l){c.out.erase(c.out.begin()+i);continue;}
+      const float u=q.u0,du=q.u1-u;
+      q.u0=u+du*(l-q.x)/q.w;q.u1=u+du*(r-q.x)/q.w;q.x=l;q.w=r-l;
+      ++i;
+     }
+    };
+    const auto clip=[&](const char* name){return uiFindAnimationClip("VSSettingUpDownText","Slide",name);};
+    const auto* outgoing=clip(s.raceCountSlideLeft?"SlideOutToRight":"SlideOutToLeft");
+    const auto* incoming=clip(s.raceCountSlideLeft?"SlideInFromLeft":"SlideInFromRight");
+    if(!battle&&transition&&transition->preload){
+     for(const unsigned count:UiVsRaceCounts)drawCount(count);
+    }else if(!battle&&s.previousRaceCount&&incoming&&outgoing&&float(s.age-s.raceCountSlideStart)<incoming->duration-1){
+     drawCount(s.previousRaceCount,outgoing);drawCount(s.selection.vsRaces,incoming);
+    }else drawCount(battle?s.selection.battleWins:s.selection.vsRaces);
+    for(bool left:{true,false}){
+     const char* source=left?(battle?"BattleSettingUpDownButtonL":"VSSettingUpDownButtonL"):(battle?"BattleSettingUpDownButtonR":"VSSettingUpDownButtonR");
+     auto arrow=child(p,control(source,left?"LeftButton":"RightButton"));
+     const auto& focus=s.focus.controls[row];
+     const char* family=left?"rule_left":"rule_right";
+     c.layout.touchPart=int8_t(left?UiTouchPart::Left:UiTouchPart::Right);
+     c.panel(Name(family,s.cursor==row?"_select":"_free"),arrow);
+     if(!battle&&s.cursor==row&&focus.phase==UiFocusPhase::FreeToSelect){
+      // The retail pane leaves its dimmed arrow at frame 2.
+      if(const auto* clip=uiFindAnimationClip(source,"Select","FreeToSelect")){
+       const float dim=uiAnimationValue(*clip,"chara_c_down","RLVC",16,focus.frame,0);
+       const float initial=uiAnimationValue(*clip,"chara_c_down","RLVC",16,0,45);
+       if(dim>0&&initial>0)c.panel(Name(family,"_free"),arrow,dim/initial);
+      }
+     }
+     if(!battle&&transition&&transition->preload)c.panel(Name(family,s.cursor==row?"_free":"_select"),arrow);
+     c.layout.touchPart=-1;
+    }
    }
   }
   c.group(UiMenuRole::Auxiliary,rows,control(battle?"BattleSetting":"VSSetting","ButtonOK",rows),"button_free");c.button("button",rows,control(battle?"BattleSetting":"VSSetting","ButtonOK",rows),"OK");
@@ -1348,7 +1434,7 @@ MenuRect menuChoiceRect(const UiQuad& q,const MenuState& state){
  case UiPage::VSRules:return {0,32.f+27.f*i,304,25};
  case UiPage::BattleRules:return {0,42.f+29.f*i,304,27};
  case UiPage::Settings:return {12,46.f+54.f*i,296,44};
- case UiPage::LicenseSettings:return {12,33.f+35.f*i,296,31};
+ case UiPage::LicenseSettings:return {12,30.f+29.f*i,296,27};
  case UiPage::TeamConfirm:return {52,95,216,48};
  case UiPage::Confirm:return {72,83,176,80};
  case UiPage::EraseLicense:return {35,65.f+75.f*i,250,52};
@@ -1399,6 +1485,12 @@ void layoutMenuScreens(const MenuState& state,const std::vector<UiQuad>& source,
    break;
   }
   case UiMenuRole::Auxiliary:{
+   if(g.page==UiPage::License){
+    const float sy=42.f/g.h;
+    const float sx=sy*(92.f/68.f)*YScale/XScale;
+    placeMenuQuad(q,{391-g.w*sx,3,g.w*sx,42},false,top);break;
+   }
+
    if(g.page==UiPage::MainMenu||g.page==UiPage::Drift||g.page==UiPage::VSMode||g.page==UiPage::BattleMode){
     // Retail round panes are authored for the widescreen Wii canvas.
     // Restore its source X/Y ratio rather than stretching the group to a box.
@@ -1561,6 +1653,35 @@ void layoutMenuScreens(const MenuState& state,const std::vector<UiQuad>& source,
   list->swap(moved);
  }
 }
+UiInput menuTouch(const MenuState& state,const std::vector<UiQuad>& lower,float x,float y){
+ for(auto it=lower.rbegin();it!=lower.rend();++it){
+  const auto& q=*it;const auto& g=q.menu;
+  // Confirm retains the lower page's Back button. It closes the prompt;
+  // the other controls under the prompt still belong to the previous page.
+  const bool confirmBack=state.page==UiPage::Confirm&&g.role==UiMenuRole::Back;
+  if((g.page!=state.page&&!confirmBack)||q.alpha<=0||q.additive||x<q.x||y<q.y||x>=q.x+q.w||y>=q.y+q.h)continue;
+  UiInput input;
+  if(g.role==UiMenuRole::Back){input.back=true;return input;}
+  if(g.role!=UiMenuRole::Choice&&g.role!=UiMenuRole::Auxiliary)continue;
+  unsigned slot=g.group;
+  if(state.page==UiPage::EngineClass&&g.role==UiMenuRole::Auxiliary){input.switchType=true;return input;}
+  if(state.page==UiPage::MainMenu&&g.role==UiMenuRole::Choice){
+   if(g.touchPart<0)continue;
+   slot=unsigned(g.touchPart);
+  }else if(g.role==UiMenuRole::Auxiliary&&state.auxiliarySlot()!=~0u)slot=state.auxiliarySlot();
+  if(slot>=state.count()||!state.choiceVisible(slot))continue;
+  input.touchSlot=int(slot);
+  if(state.rulePage()&&g.role==UiMenuRole::Choice){
+   if(g.touchPart<0)continue;
+   if(g.touchPart==int8_t(UiTouchPart::Left))input.left=true;
+   else if(g.touchPart==int8_t(UiTouchPart::Right))input.right=true;
+   else input.touchOption=g.touchPart;
+  }else input.accept=true;
+  return input;
+ }
+ return {};
+}
+
 std::uint32_t uiResidentTextureBytes(const std::vector<UiQuad>& quads){
  std::array<bool,std::size(UiSprites)> needed{};
  for(const auto& q:quads)if(q.vehicleIcon>=12&&q.movie>=std::size(UiMovieRegions)&&q.sprite<needed.size())needed[q.sprite]=true;

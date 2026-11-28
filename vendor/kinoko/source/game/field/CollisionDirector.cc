@@ -295,6 +295,27 @@ bool CollisionDirector::checkCameraSphere(f32 radius, const EGG::Vector3f &pos,
     return hit;
 }
 
+bool CollisionDirector::checkDriverFootSphere(f32 radius,const EGG::Vector3f &pos,
+        const EGG::Vector3f &prevPos,EGG::Vector3f &push,EGG::Vector3f &normal) {
+    const auto savedEntries=m_entries;
+    const auto savedCount=m_collisionEntryCount;
+    const auto *savedClosest=m_closestCollisionEntry;
+    auto *course=CourseColMgr::Instance();
+    auto *savedNoBounce=course->noBounceWallInfo();
+    course->clearNoBounceWallInfo();
+    CollisionInfo info{};
+    KCLTypeMask mask=0;
+    static_assert(KCL_TYPE_FLOOR==0x20e80fff);
+    const bool hit=checkSphereFullPush(radius,pos,prevPos,KCL_TYPE_FLOOR,&info,&mask,0);
+    push=hit?info.tangentOff:EGG::Vector3f::zero;
+    normal=hit?info.floorNrm:EGG::Vector3f::zero;
+    m_entries=savedEntries;
+    m_collisionEntryCount=savedCount;
+    m_closestCollisionEntry=savedClosest;
+    course->setNoBounceWallInfo(savedNoBounce);
+    return hit;
+}
+
 /// @brief Finds the closest KCL triangle out of the list of tris we are colliding with
 /// @addr{0x807BD96C}
 /// @param type Filters the result for particular KCL types

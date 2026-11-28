@@ -191,6 +191,17 @@ public:
         f32 value; ///< The actor's float argument (pitch or a sequence variable source).
         f32 animationPitch = 1.0f;
     };
+    // DriverMgr's source object requests are independent of sound/visibility.
+    struct DriverLookCue {
+        const ObjectBase* object;
+        EGG::Vector3f centerOffset;
+        f32 radius;
+        u32 duration, cooldown;
+        u8 player, exclude;
+    };
+    void cueDriverLook(f32 radius, u32 duration, u32 cooldown,
+            EGG::Vector3f centerOffset = EGG::Vector3f::zero,
+            u8 player = 12, u8 exclude = 12) const;
     void cueSound(u16 sound, SoundCall call, f32 value = 0.0f, f32 animationPitch = 1.0f) const;
     /// @brief Moves up to `max` cues since the last call into `out`; the rest are dropped.
     static size_t TakeSoundCues(SoundCue *out, size_t max);

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include <span>
 
 namespace Kinoko::Field {class RailInterpolator;class ObjectItemboxPress;class ObjectDrivable;}
 namespace mkw {
@@ -213,6 +214,7 @@ public:
     uint16_t mushroomUses(unsigned player) const { return mushroomUses_[player<MaxRacers?player:0]; }
     unsigned rank(unsigned player) const;
     uint32_t frame() const { return frame_; }
+    std::span<const ItemRacer> racers() const { return {racers_.data(),count_}; }
     BlooperVisual blooperVisual(unsigned player,unsigned weight) const;
     unsigned blooperEndAttackFrame(unsigned player) const {return blooperEndPose_[player<MaxRacers?player:0];}
     bool invincible(unsigned player) const;

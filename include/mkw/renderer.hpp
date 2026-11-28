@@ -106,6 +106,7 @@ public:
     std::vector<SubmeshVisibility> visibility;
     // Track-only fine immutable bounds; built at load, never in a frame.
     std::vector<SubmeshVisibility> contactVisibility,contactCoarseVisibility;
+    std::vector<uint32_t> supportOrder;
     uint16_t* contactIndices=nullptr;
     void enableStaticCulling(bool contact=false);
     // Immutable checkpoint-selected terrain index copies, original kept whole.
@@ -551,12 +552,20 @@ private:
     void applyBloomNow();
     void shadowVolumesNow(const ShadowVolume* volumes,unsigned count,float darkness,uint8_t excludedStencil=0);
     void playerShadowNow(const ShadowCaster*,unsigned,const Model* const*,unsigned,Vec3,Vec3,float,const ShadowVolume*,const ShadowReceiver*,unsigned,bool);
+    // Append-only for the whole GPU frame, including both eyes and lower view.
+    // A full/failed optional arena falls back to immutable model index runs.
+    static constexpr unsigned ShadowIndexCapacity=262144;
+    uint16_t* shadowIndices_=nullptr;
+    unsigned shadowIndexUsed_=0;
     C3D_Tex playerShadowTex_{},playerShadowClipTex_{};
     Texture playerContactTex_,playerShadowDepthTex_,playerShadowFadeTex_;
     int shadowReceiverFadeLoc_=-1;
     int playerShadowProjectLoc_=-1,shadowCaptureLoc_=-1,shadowDepthLoc_=-1,shadowFloorLoc_=-1;
     C3D_RenderTarget* playerShadowTarget_=nullptr;
     C3D_Tex actorShadowTex_{};
+    C3D_Tex shadowCaptureTex_{};
+    C3D_RenderTarget* shadowCaptureTarget_=nullptr;
+    void filterShadowCapture(C3D_Tex& source,C3D_RenderTarget* destination);
     C3D_RenderTarget* actorShadowTarget_=nullptr;
     Vec3 playerShadowGround_{},playerShadowGroundNormal_{0,1,0};
     bool playerShadowReceiver_=false,playerShadowBuried_=false;

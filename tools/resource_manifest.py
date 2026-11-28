@@ -10,6 +10,7 @@ driver_effect_receipt=driver_effects/'receipt.json'
 if not driver_effect_receipt.is_file():raise ValueError('Run tools/cook_driver_effects.py before packaging')
 driver_effect_info=json.loads(driver_effect_receipt.read_text())
 if driver_effect_info.get('exporterSha256')!=hashlib.sha256((ROOT/'tools/export_driver.ts').read_bytes()).hexdigest():raise ValueError('Re-cook driver effect roots after exporter changes')
+if driver_effect_info.get('limbExporterSha256')!=hashlib.sha256((ROOT/'tools/driver_limbs.ts').read_bytes()).hexdigest():raise ValueError('Re-cook driver limb envelopes after exporter changes')
 driver_effect_files={row['path']:row for row in driver_effect_info['files']}
 battle_root=ROOT/'build/battle-balloon-assets'
 battle=json.loads((battle_root/'receipt.json').read_text())
